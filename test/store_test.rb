@@ -353,6 +353,33 @@ class DatabaseStoreTest < PacerTest
     end
   end
 
+  # Before Rails 8, waiting for SQLite's lock stopped every thread, also the one
+  # that had the lock. Nothing moved until the wait timed out.
+  def test_waiting_for_the_lock_does_not_stop_other_threads
+    book
+    store = ActionMailerPacer.config.store
+    clock = store.send(:clock)
+    store.define_singleton_method(:clock) { sleep(0.02) && clock } # While it has the lock.
+
+    time = elapsed { Array.new(4) { Thread.new { 3.times { book(max_wait: nil) } } }.each(&:join) }
+    assert_operator time, :<, 3
+  end
+
+  # Every booking adds a row here, next to the row that the others wait for.
+  def test_parallel_bookings_do_not_deadlock
+    deadlocks = 0
+    count = lambda do |*, payload|
+      deadlocks += 1 if payload[:exception_object].is_a?(ActiveRecord::Deadlocked)
+    end
+    limit = counted(1000, 0.1)
+    ActiveSupport::Notifications.subscribed(count, "sql.active_record") do
+      Array.new(8) do |i|
+        Thread.new { 25.times { book(limit, name: "name#{i % 2}") } }
+      end.each(&:join)
+    end
+    assert_equal 0, deadlocks
+  end
+
   def test_works_while_the_app_reads_from_a_replica
     ActiveRecord::Base.while_preventing_writes { assert book.booked? }
   end

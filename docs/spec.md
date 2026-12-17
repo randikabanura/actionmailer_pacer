@@ -199,6 +199,11 @@ SQLite allows one writer at a time, so sending inside an open write transaction 
 
 If the database reports a deadlock or a busy file, try once more. Nothing was booked, so this is safe. Before Rails 8, the first write on a new SQLite connection can fail this way at once; without the second try, the first emails after a start went out unpaced.
 
+Two more findings from the first CI run:
+
+- **MySQL:** the query that takes the lock must name the whole unique key. With only part of it, MySQL also locks the gap next to the row, and the sender that has the lock deadlocks when it adds a block.
+- **SQLite before Rails 8:** a thread that waits for the lock stops all other threads, also the one that has the lock. The gem sets its own wait on its connections, which lets them run. Solid Queue has the same problem on its own connections, so its tests with SQLite need Rails 8.
+
 ### Issue 13: how to hand out places in line
 
 When a daily limit is used up, thousands of jobs are refused within minutes. If all are told the same time, they all come back at once, most are refused again, and this repeats.

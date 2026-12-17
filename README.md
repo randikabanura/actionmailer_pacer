@@ -59,7 +59,7 @@ bin/rails db:migrate
 
 Leave out `--database` for the primary database.
 
-The gem opens its own connections to this database, up to one per thread that sends email. With SQLite, use a separate database file rather than the app's main one. SQLite allows one writer at a time, so an email sent inside an open transaction on the same file could not be counted.
+The gem opens its own connections to this database, up to one per thread that sends email. With SQLite, use a separate database file rather than the app's main one. SQLite allows one writer at a time, so an email sent inside an open transaction on the same file could not be counted. If you run Solid Queue on SQLite, use Rails 8 or later: with older versions, Solid Queue's own queries can fail with "database is locked".
 
 ## Use
 

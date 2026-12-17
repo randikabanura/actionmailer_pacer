@@ -170,7 +170,9 @@ module ActionMailerPacer
 
     # Yields the time after getting the lock.
     def with_lock(key, create: true, &block)
-      lock_row = Counter.where(limit_key: key)
+      # Names the whole unique key. With only part of it, MySQL also locks the gap
+      # next to the row, and whoever has the lock then cannot add rows there.
+      lock_row = Counter.where(limit_key: key, block: 0)
 
       result = Counter.transaction do
         # Starting with a write takes the lock in every database. SQLite has no
@@ -224,7 +226,28 @@ module ActionMailerPacer
       connect
       Record.connected_to(role: ActiveRecord.writing_role, prevent_writes: false) do
         # Gives the connection back at once, so it is not kept while waiting.
-        Record.connection_pool.with_connection { |connection| Counter.uncached { block.call(connection) } }
+        Record.connection_pool.with_connection do |connection|
+          let_other_threads_run(connection) if sqlite_before_rails_8?
+          Counter.uncached { block.call(connection) }
+        end
+      end
+    end
+
+    def sqlite_before_rails_8?
+      ActiveRecord.version < Gem::Version.new("8.0") && Record.connection_db_config.adapter.include?("sqlite")
+    end
+
+    # Before Rails 8, a thread that waits for SQLite's lock stops all others, also
+    # the one that has the lock. Sleeping in Ruby lets them continue.
+    def let_other_threads_run(connection)
+      timeout = (Record.connection_db_config.configuration_hash[:timeout] || 5000).to_i / 1000.0
+      deadline = nil
+
+      connection.raw_connection.busy_handler do |count|
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        deadline = now + timeout if count.zero?
+        sleep(0.001)
+        now < deadline
       end
     end
 

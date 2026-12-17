@@ -38,6 +38,8 @@ class BackendsTest < PacerTest
 
   # Returns when each email arrived.
   def run_backend(backend, emails:, reschedule: false)
+    # Solid Queue's own queries fail with "database is locked" there.
+    skip "Solid Queue with SQLite needs Rails 8" if backend == "solid_queue" && ActiveRecord.version < Gem::Version.new("8")
     skip "Sidekiq needs Redis 7" if backend == "sidekiq" && TestStores.redis_version < Gem::Version.new("7")
 
     Dir.mktmpdir do |root|
