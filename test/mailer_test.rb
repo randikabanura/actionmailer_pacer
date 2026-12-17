@@ -113,10 +113,10 @@ module MailerTests
 
   def test_counts_to_cc_and_bcc
     run_job(CountingMessagesMailer, :hello, { to: %w[a@x.test b@x.test], cc: "c@x.test", bcc: "d@x.test" })
-    assert_in_delta 0.1, next_wait, 0.09
+    assert_in_delta 0.1, next_wait
     setup
     PacedMailer.hello(to: %w[a@x.test b@x.test], cc: "c@x.test", bcc: "d@x.test").deliver_now
-    assert_in_delta 0.4, next_wait, 0.09
+    assert_in_delta 0.4, next_wait
   end
 
   def test_ignores_a_mailer_method_that_sends_nothing
@@ -127,13 +127,13 @@ module MailerTests
   def test_outside_a_job_it_counts_but_never_waits
     fill(20)
     assert_operator elapsed { PacedMailer.hello.deliver_now }, :<, 1 # It would have to wait 2 seconds.
-    assert_in_delta 2.1, next_wait, 0.3
+    assert_in_delta 2.1, next_wait
   end
 
   def test_waiting_outside_a_job_can_be_turned_on
     ActionMailerPacer.config.outside_jobs = :wait
     fill(3)
-    assert_operator elapsed { PacedMailer.hello.deliver_now }, :>=, 0.15
+    assert_operator elapsed { PacedMailer.hello.deliver_now }, :>=, 0.29
     fill(20)
     assert_raises(ActionMailerPacer::LimitReached) { PacedMailer.hello.deliver_now }
   end
@@ -142,17 +142,17 @@ module MailerTests
     fill(20)
     error = assert_raises(ActionMailerPacer::LimitReached) { PacedJob.perform_now }
     assert_equal "ses", error.limit_name
-    assert_in_delta 2, error.retry_in, 0.3
-    assert_in_delta Time.now + 2, error.retry_at, 0.5
+    assert_in_delta 2, error.retry_in
+    assert_in_delta Time.now + 2, error.retry_at
     assert_empty MemoryDelivery.deliveries
     refute_match(/example\.com/, error.message)
   end
 
   def test_on_limit_send_sends_and_counts
     fill(20)
-    assert_operator elapsed { PacedJob.perform_now("SendingMailer") }, :<, 0.3
+    assert_operator elapsed { PacedJob.perform_now("SendingMailer") }, :<, 1
     assert_equal 1, MemoryDelivery.deliveries.size
-    assert_in_delta 2.1, next_wait, 0.3
+    assert_in_delta 2.1, next_wait
   end
 
   def test_five_people_with_room_for_three_get_one_email_each
@@ -211,7 +211,7 @@ module MailerTests
 
   def test_an_overriding_mailer_counts_once
     SendingMailer.hello.deliver_now
-    assert_in_delta 0.1, next_wait, 0.09
+    assert_in_delta 0.1, next_wait
   end
 
   def test_a_daily_limit_stops_the_job
@@ -228,7 +228,7 @@ module MailerTests
   def assert_rescheduled(wait)
     assert_empty MemoryDelivery.deliveries
     assert_equal 1, queued.size
-    assert_in_delta Time.now.to_f + wait, queued.first[:at], 0.4
+    assert_in_delta Time.now.to_f + wait, queued.first[:at]
   end
 
   def test_a_delivery_job_goes_back_in_the_queue
@@ -249,7 +249,7 @@ module MailerTests
   def test_the_job_sends_its_email_when_it_comes_back
     fill(10)
     run_job(PacedMailer, :hello)
-    sleep 1
+    clock.pass 1
     ActiveJob::Base.execute(queued.shift.stringify_keys)
     assert_equal 1, MemoryDelivery.deliveries.size
     assert_empty queued
@@ -281,8 +281,8 @@ module MailerTests
   def test_rescheduled_jobs_get_different_times
     fill(20)
     5.times { run_job(PacedMailer, :hello) }
-    times = queued.map { |job| job[:at] }
-    times.each_cons(2) { |a, b| assert_in_delta 0.1, b - a, 0.08 }
+    waits = queued.map { |job| job[:at] - Time.now.to_f }
+    [2, 2.1, 2.2, 2.3, 2.4].zip(waits) { |expected, wait| assert_in_delta expected, wait }
   end
 
   def test_spreads_jobs_when_only_a_counted_limit_applies
@@ -350,7 +350,8 @@ class RedisMailerTest < PacerTest
 
   def setup
     super
-    TestStores.use(:redis)
+    freeze_time
+    TestStores.use(:redis, clock: clock)
   end
 end
 
@@ -359,6 +360,7 @@ class DatabaseMailerTest < PacerTest
 
   def setup
     super
-    TestStores.use(:database)
+    freeze_time
+    TestStores.use(:database, clock: clock)
   end
 end

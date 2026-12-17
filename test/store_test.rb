@@ -2,8 +2,7 @@
 
 require "test_helper"
 
-# Every store must pass these.
-module StoreTests
+module StoreHelpers
   TEN_PER_SECOND = ActionMailerPacer::Limit.parse({ count: 10, per: 1 })
 
   def book(*limits, cost: 1, max_wait: 5, name: "ses", line: nil)
@@ -15,6 +14,25 @@ module StoreTests
 
   def counted(count, per) = ActionMailerPacer::Limit.parse({ count: count, per: per, mode: :counted })
 
+  def used(*limits) = ActionMailerPacer.config.store.used("ses", limits)
+end
+
+# Every store must pass these. The clock stands still until a test moves it.
+module StoreTests
+  include StoreHelpers
+
+  # Room on a counted limit can come back up to one block late.
+  BLOCK = 1 / 288.0
+
+  def assert_waits(expected, actual)
+    assert_equal expected.size, actual.size
+    expected.zip(actual) { |wait, actual_wait| assert_in_delta wait, actual_wait }
+  end
+
+  def assert_counted_wait(expected, actual, period: 1)
+    assert_includes (expected - 0.001)..(expected + (period * BLOCK) + 0.001), actual
+  end
+
   def test_first_email_goes_at_once
     booking = book
     assert booking.booked?
@@ -22,26 +40,17 @@ module StoreTests
   end
 
   def test_emails_are_spaced_evenly
-    waits = Array.new(5) { book.wait }
-    waits.each_with_index { |wait, i| assert_in_delta i * 0.1, wait, 0.09 }
-    assert_operator waits.last, :>, 0.3
-  end
-
-  def test_slots_are_never_closer_than_the_interval
-    clock = -> { Process.clock_gettime(Process::CLOCK_REALTIME) }
-    slots = Array.new(20) { wait = book.wait; clock.call + wait }
-    # Measured after the round trip, so a slot can only look too late, not too early.
-    assert_operator slots.last - slots.first, :>=, 1.9 - 0.05
+    assert_waits [0, 0.1, 0.2, 0.3, 0.4], Array.new(5) { book.wait }
   end
 
   def test_cost_moves_the_next_email_further_away
     book(cost: 5)
-    assert_in_delta 0.5, book.wait, 0.1
+    assert_in_delta 0.5, book.wait
   end
 
   def test_an_email_larger_than_the_limit_goes_through_and_the_next_one_waits
     assert_equal 0, book(cost: 20).wait
-    assert_in_delta 2, book.wait, 0.1
+    assert_in_delta 2, book.wait
   end
 
   def test_refuses_and_books_nothing_when_the_wait_is_too_long
@@ -49,21 +58,20 @@ module StoreTests
     3.times do
       booking = book(max_wait: 1)
       refute booking.booked?
-      assert_in_delta 2, booking.wait, 0.2
+      assert_in_delta 2, booking.wait
     end
   end
 
   def test_no_max_wait_always_books
     book(cost: 20)
     assert book(cost: 10, max_wait: nil).booked?
-    assert_in_delta 3, book.wait, 0.2
+    assert_in_delta 3, book.wait
   end
 
   def test_unused_time_is_not_saved_up
     book
-    sleep 0.5
-    assert_equal 0, book.wait
-    assert_operator book.wait, :>, 0
+    clock.pass 0.5
+    assert_waits [0, 0.1], Array.new(2) { book.wait }
   end
 
   def test_names_are_separate
@@ -75,9 +83,7 @@ module StoreTests
     slots = Array.new(8) do
       Thread.new { Array.new(5) { book(max_wait: nil).wait } }
     end.flat_map(&:value)
-    assert_equal 40, slots.size
-    # 40 bookings at 10 per second fill 4 seconds.
-    assert_in_delta 4, book(max_wait: nil).wait, 0.9
+    assert_waits Array.new(40) { |i| i * 0.1 }, slots.sort
   end
 
   # Counted limits
@@ -102,49 +108,43 @@ module StoreTests
   def test_a_counted_limit_frees_room_as_emails_get_old_enough
     limit = counted(2, 1)
     book(limit)
-    sleep 0.5
+    clock.pass 0.5
     book(limit)
     first = book(limit, max_wait: 0)
     refute first.booked?
-    assert_in_delta 0.5, first.wait, 0.1
-    sleep first.wait + 0.002
+    assert_counted_wait 0.5, first.wait
+    clock.pass first.wait
     assert book(limit, max_wait: 0).booked?
     # The second email is still inside the last second.
     second = book(limit, max_wait: 0)
     refute second.booked?
-    assert_in_delta 0.5, second.wait, 0.1
+    assert_counted_wait 1 - first.wait, second.wait
   end
 
   def test_the_wait_is_long_enough_for_the_whole_cost
     limit = counted(10, 2)
     book(limit, cost: 3)
-    sleep 0.5
+    clock.pass 0.5
     book(limit, cost: 7)
-    assert_in_delta 1.5, book(limit, cost: 3, max_wait: 0).wait, 0.1
-    assert_in_delta 2, book(limit, cost: 4, max_wait: 0).wait, 0.1
+    assert_counted_wait 1.5, book(limit, cost: 3, max_wait: 0).wait, period: 2
+    assert_counted_wait 2, book(limit, cost: 4, max_wait: 0).wait, period: 2
   end
 
   def test_a_short_wait_for_a_counted_limit_is_booked_ahead
     limit = counted(1, 1)
     book(limit)
-    waits = Array.new(2) { book(limit).wait }
-    assert_in_delta 1, waits.first, 0.1
-    assert_in_delta 2, waits.last, 0.1
+    first, second = Array.new(2) { book(limit).wait }
+    assert_counted_wait 1, first
+    assert_counted_wait first + 1, second
   end
 
   def test_no_second_ever_holds_more_than_a_counted_limit_allows
     limit = counted(10, 1)
-    times = Array.new(8) do
-      Thread.new do
-        Array.new(5) do
-          sleep book(limit, max_wait: 10).wait
-          Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        end
-      end
+    waits = Array.new(8) do
+      Thread.new { Array.new(5) { book(limit, max_wait: 10).wait } }
     end.flat_map(&:value).sort
-    # A thread can wake up a little late, so allow 30 ms.
-    assert(times.each_cons(11).all? { |group| group.last - group.first > 0.97 }, times.inspect)
-    assert_operator times.last - times.first, :<, 4
+    assert(waits.each_cons(11).all? { |group| group.last - group.first >= 1 }, waits.inspect)
+    assert_operator waits.last, :<, 3.1
   end
 
   def test_no_max_wait_books_beyond_a_counted_limit
@@ -158,7 +158,7 @@ module StoreTests
   def test_a_used_up_daily_limit_books_nothing_on_the_other_limit
     daily = counted(1, 1.day)
     book(TEN_PER_SECOND, daily)
-    sleep 0.15
+    clock.pass 0.15
     3.times { refute book(TEN_PER_SECOND, daily).booked? }
     assert_equal 0, book(TEN_PER_SECOND).wait
   end
@@ -173,12 +173,13 @@ module StoreTests
 
   def test_the_longest_wait_wins
     book(TEN_PER_SECOND, cost: 5)
-    assert_in_delta 0.5, book(counted(5, 1.day), TEN_PER_SECOND).wait, 0.1
+    assert_in_delta 0.5, book(counted(5, 1.day), TEN_PER_SECOND).wait
     limit = counted(1, 1)
     book(limit, name: "other")
-    assert_in_delta 1, book(TEN_PER_SECOND, limit, name: "other").wait, 0.1
+    wait = book(TEN_PER_SECOND, limit, name: "other").wait
+    assert_counted_wait 1, wait
     # The per-second limit continues from when that email goes.
-    assert_in_delta 1.1, book(TEN_PER_SECOND, name: "other").wait, 0.1
+    assert_in_delta wait + 0.1, book(TEN_PER_SECOND, name: "other").wait
   end
 
   # Places in line
@@ -191,8 +192,7 @@ module StoreTests
 
   def test_places_on_a_spaced_limit_follow_each_other
     book(cost: 20)
-    places = Array.new(3) { place(cost: 2) }
-    [2, 2.2, 2.4].zip(places) { |expected, place| assert_in_delta expected, place, 0.1 }
+    assert_waits [2, 2.2, 2.4], Array.new(3) { place(cost: 2) }
   end
 
   def test_standing_in_line_books_nothing
@@ -206,10 +206,10 @@ module StoreTests
   def test_places_on_a_counted_limit_follow_the_room_that_comes_free
     limit = counted(4, 2)
     book(limit, cost: 2)
-    sleep 0.5
+    clock.pass 0.5
     book(limit, cost: 2)
     places = Array.new(4) { place(limit) }
-    [1.5, 1.5, 2, 2].zip(places) { |expected, place| assert_in_delta expected, place, 0.1 }
+    [1.5, 1.5, 2, 2].zip(places) { |expected, place| assert_counted_wait expected, place, period: 2 }
   end
 
   def test_the_other_limits_spread_the_places
@@ -217,7 +217,7 @@ module StoreTests
     book(daily, cost: 3)
     places = Array.new(3) { place(TEN_PER_SECOND, daily) }
     assert_includes 86_390..86_701, places.first
-    places.each_cons(2) { |a, b| assert_in_delta 0.1, b - a, 0.05 }
+    places.each_cons(2) { |a, b| assert_in_delta 0.1, b - a }
   end
 
   def test_a_place_is_at_most_one_time_frame_away
@@ -230,14 +230,11 @@ module StoreTests
   def test_high_priority_mail_has_its_own_line
     book(cost: 20)
     5.times { place(cost: 10) }
-    assert_in_delta 2, place(line: :high), 0.1
-    assert_in_delta 2.1, place(line: :high), 0.1
-    assert_in_delta 7, place, 0.2
+    assert_waits [2, 2.1], Array.new(2) { place(line: :high) }
+    assert_in_delta 7, place
   end
 
   # Usage
-
-  def used(*limits) = ActionMailerPacer.config.store.used("ses", limits)
 
   def test_usage_of_a_counted_limit
     limit = counted(10, 0.5)
@@ -245,7 +242,7 @@ module StoreTests
     book(limit, cost: 3)
     book(limit, cost: 4)
     assert_equal [7], used(limit)
-    sleep 0.51
+    clock.pass 0.51
     assert_equal [0], used(limit)
   end
 
@@ -253,9 +250,7 @@ module StoreTests
     daily = counted(50, 1.day)
     assert_equal [0, 0], used(TEN_PER_SECOND, daily)
     book(TEN_PER_SECOND, daily, cost: 20)
-    spaced, counted = used(TEN_PER_SECOND, daily)
-    assert_includes 19..20, spaced
-    assert_equal 20, counted
+    assert_equal [20, 20], used(TEN_PER_SECOND, daily)
   end
 
   def test_parallel_bookings_use_up_a_daily_limit_exactly
@@ -266,8 +261,53 @@ module StoreTests
   end
 end
 
+# The same, but on the clock of the store itself. A slow machine only makes time
+# pass, so each check must also hold when any step takes long.
+module RealClockStoreTests
+  include StoreHelpers
+
+  def test_the_clock_runs_at_the_right_speed
+    wait = nil
+    time = elapsed do
+      book(cost: 100)
+      wait = book(max_wait: nil).wait
+    end
+    assert_includes (10 - time - 0.01)..10, wait
+  end
+
+  def test_the_wait_is_over_after_waiting
+    book(cost: 5)
+    sleep 0.51
+    assert_equal 0, book.wait
+  end
+
+  def test_threads_that_wait_use_every_slot_once
+    [TEN_PER_SECOND, counted(10, 1)].each_with_index do |limit, i|
+      name = "name#{i}"
+      wait = nil
+      time = elapsed do
+        Array.new(8) do
+          Thread.new { 3.times { sleep book(limit, max_wait: 10, name: name).wait } }
+        end.each(&:join)
+        wait = book(limit, max_wait: nil, name: name).wait
+      end
+      # 24 emails came before this one, so it goes 2 seconds after the first.
+      assert_operator time + wait, :>=, 2
+    end
+  end
+end
+
 class RedisStoreTest < PacerTest
   include StoreTests
+
+  def setup
+    super
+    TestStores.use(:redis, clock: clock)
+  end
+end
+
+class RedisStoreRealClockTest < PacerTest
+  include RealClockStoreTests
 
   def setup
     super
@@ -309,7 +349,7 @@ class RedisStoreTest < PacerTest
     clients.each_with_index do |client, i|
       ActionMailerPacer.reset!
       TestStores.use(:redis, client: client)
-      assert_equal 0, book(name: "client#{i}").wait
+      assert_equal 0, book(name: "client#{i}", cost: 50).wait
       assert_operator book(name: "client#{i}").wait, :>, 0
     end
   end
@@ -317,6 +357,23 @@ end
 
 class DatabaseStoreTest < PacerTest
   include StoreTests
+
+  def setup
+    super
+    TestStores.use(:database, clock: clock)
+  end
+
+  def test_booking_survives_a_rollback_of_the_apps_transaction
+    ActiveRecord::Base.transaction do
+      book(cost: 20)
+      raise ActiveRecord::Rollback
+    end
+    assert_in_delta 2, book.wait
+  end
+end
+
+class DatabaseStoreRealClockTest < PacerTest
+  include RealClockStoreTests
 
   def setup
     super
@@ -330,12 +387,21 @@ class DatabaseStoreTest < PacerTest
                                                                "WHERE limit_key = 'counted:500:ses'"), :<=, 3
   end
 
-  def test_booking_survives_a_rollback_of_the_apps_transaction
-    ActiveRecord::Base.transaction do
-      book(cost: 20)
-      raise ActiveRecord::Rollback
+  # With a time from before the wait, emails would look older than they are.
+  def test_reads_the_time_after_getting_the_lock
+    book # Creates the row for the lock.
+    has_lock = Queue.new
+    first = Thread.new do
+      with_lock { |now| has_lock << true; sleep 0.3; now }
     end
-    assert_in_delta 2, book.wait, 0.2
+    has_lock.pop
+    second = with_lock { |now| now }
+    assert_operator second - first.value, :>=, 290_000
+  end
+
+  def with_lock(&block)
+    store = ActionMailerPacer.config.store
+    store.send(:with_connection) { store.send(:with_lock, "lock:ses", &block) }
   end
 
   def test_an_open_transaction_does_not_hold_up_other_senders

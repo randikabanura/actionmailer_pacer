@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "actionmailer_pacer/redis_store"
-require "actionmailer_pacer/database_store"
 
 # The two stores do the same arithmetic in different languages. This makes
 # random bookings on a simulated clock, so days pass in seconds.
@@ -14,31 +12,10 @@ class StoreAgreementTest < PacerTest
   ].map { |limit| ActionMailerPacer::Limit.parse(limit) }
   SPACED, *COUNTED = LIMITS
 
-  # Runs the real script, but with a time that the test sets.
-  class SimulatedRedis
-    attr_accessor :now
-
-    def initialize(client) = @client = client
-
-    def call(command, *arguments)
-      return @client.call(command, *arguments) unless command == "EVALSHA"
-
-      time = "{#{now / 1_000_000}, #{now % 1_000_000}}"
-      script = [ActionMailerPacer::RedisStore::BOOK, ActionMailerPacer::RedisStore::USAGE]
-               .find { |candidate| candidate.sha == arguments.first }
-      @client.call("EVAL", script.source.sub("redis.call('TIME')", time), *arguments.drop(1))
-    end
-  end
-
-  attr_reader :database_now
-
   def setup
     super
-    @redis = SimulatedRedis.new(TestStores.redis_client)
     TestStores.prepare_database
-    @stores = [ActionMailerPacer::RedisStore.new(@redis), ActionMailerPacer::DatabaseStore.new(:primary)]
-    test = self
-    @stores.last.define_singleton_method(:clock) { test.database_now.to_s }
+    @stores = [ActionMailerPacer::RedisStore.new(clock.redis), clock.stop(ActionMailerPacer::DatabaseStore.new(:primary))]
     @random = Random.new(Minitest.seed)
   end
 
@@ -113,8 +90,7 @@ class StoreAgreementTest < PacerTest
   end
 
   def book(now, cost, max_wait, limits = LIMITS)
-    @redis.now = now
-    @database_now = now
+    clock.now = now
     @stores.map { |store| store.book("ses", limits, cost: cost, max_wait: max_wait, line: :normal) }
            .tap { assert_equal(*@stores.map { |store| store.used("ses", limits) }) }
   end

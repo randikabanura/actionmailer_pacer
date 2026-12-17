@@ -19,7 +19,7 @@ end
 class EventsTest < PacerTest
   def setup
     super
-    TestStores.use(:redis)
+    TestStores.use(:redis, clock: clock)
     @events = []
     @subscription = ActiveSupport::Notifications.subscribe(/\.actionmailer_pacer\z/) { |event| @events << event }
   end
@@ -48,7 +48,7 @@ class EventsTest < PacerTest
     fill(2)
     run_job(EventMailer, :hello)
     payload = assert_event("wait")
-    assert_in_delta 0.2, payload[:wait], 0.1
+    assert_in_delta 0.2, payload[:wait]
     assert_operator @events.first.duration, :>=, payload[:wait] * 1000
   end
 
@@ -56,14 +56,14 @@ class EventsTest < PacerTest
     fill(20)
     run_job(EventMailer, :hello)
     payload = assert_event("reschedule")
-    assert_in_delta 2, payload[:wait], 0.2
+    assert_in_delta 2, payload[:wait]
     assert_equal ActiveJob::Base.queue_adapter.enqueued_jobs.first["job_id"], payload[:job_id]
   end
 
   def test_limit_reached_and_raised
     fill(20)
     assert_raises(ActionMailerPacer::LimitReached) { EventJob.perform_now("EventMailer") }
-    assert_in_delta 2, assert_event("limit_reached", sent: false)[:wait], 0.2
+    assert_in_delta 2, assert_event("limit_reached", sent: false)[:wait]
   end
 
   def test_limit_reached_and_sent

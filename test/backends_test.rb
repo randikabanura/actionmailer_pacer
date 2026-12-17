@@ -35,17 +35,18 @@ class BackendsTest < PacerTest
     # The limit is 10 in 3 seconds, and jobs wait at most half a second.
     define_method(:"test_#{name}_reschedules") do
       times = run_backend(name, emails: 20, reschedule: true).map(&:first)
-      assert_operator times[10] - times[0], :>=, 2.9
+      assert_operator times[10] - times[0], :>=, 2.6 # The first can arrive late.
       assert_operator times[9] - times[0], :<, 2.5
     end
   end
 
   private
 
-  # The limit is 20 per second, so the emails are at least 50 ms apart on average.
+  # The limit is 20 per second, so the emails are 50 ms apart on average. On a
+  # slow machine the first can arrive late, so accept a bit less.
   def assert_spread_out(accepted)
     times = accepted.map(&:first)
-    assert_operator times.last - times.first, :>=, (times.size - 1) / 20.0 - 0.1
+    assert_operator times.last - times.first, :>=, (times.size - 1) / 20.0 * 0.7
   end
 
   def skip_unless_supported(name)

@@ -68,7 +68,7 @@ class RedisPriorityTest < PacerTest
 
   def setup
     super
-    TestStores.use(:redis)
+    TestStores.use(:redis, clock: clock)
   end
 end
 
@@ -77,6 +77,6 @@ class DatabasePriorityTest < PacerTest
 
   def setup
     super
-    TestStores.use(:database)
+    TestStores.use(:database, clock: clock)
   end
 end

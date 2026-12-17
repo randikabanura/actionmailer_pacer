@@ -6,6 +6,7 @@ require "logger"
 require "active_record"
 require "action_mailer"
 require "active_job"
+require "active_support/testing/time_helpers"
 require "connection_pool"
 require "redis"
 require "redis-client"
@@ -13,8 +14,11 @@ require "minitest/autorun"
 require "actionmailer_pacer"
 require "rails/generators"
 require "generators/actionmailer_pacer/install/install_generator"
+require "actionmailer_pacer/redis_store"
+require "actionmailer_pacer/database_store"
 require_relative "support/servers"
 require_relative "support/fake_smtp_server"
+require_relative "support/stopped_clock"
 
 ActionMailer::Base.logger = nil
 ActiveJob::Base.logger = nil
@@ -66,14 +70,16 @@ module TestStores
     def redis_client = RedisClient.new(url: redis_url, protocol: 2)
     def redis_version = Gem::Version.new(redis_client.call("INFO", "server")[/redis_version:(\S+)/, 1])
 
-    def use(store, client: nil)
+    # Uses the real time, unless there is a +clock+.
+    def use(store, client: nil, clock: nil)
       case store
       when :redis
-        client ||= ConnectionPool.new(size: 10) { Redis.new(url: redis_url) }
+        client ||= clock&.redis || ConnectionPool.new(size: 10) { Redis.new(url: redis_url) }
         ActionMailerPacer.configure { |config| config.redis = client }
       when :database
         prepare_database
         ActionMailerPacer.configure { |config| config.database = :primary }
+        clock&.stop(ActionMailerPacer.config.store)
       end
     end
 
@@ -113,7 +119,12 @@ end
 Minitest.after_run { TestStores.stop }
 
 class PacerTest < Minitest::Test
+  include ActiveSupport::Testing::TimeHelpers
+
+  attr_reader :clock
+
   def setup
+    @clock = StoppedClock.new
     ActionMailerPacer.reset!
     TestStores.clear
     MemoryDelivery.deliveries.clear
