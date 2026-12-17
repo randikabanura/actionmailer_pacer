@@ -1,0 +1,82 @@
+# frozen_string_literal: true
+
+module ActionMailerPacer
+  class Configuration
+    # The longest time in seconds to wait inside a job. Default 5.
+    attr_reader :max_wait
+
+    # What to do when the wait is longer than +max_wait+ and the job cannot go
+    # back in the queue, because that would repeat other work or other emails:
+    # [:auto]  send if this job has already sent an email, otherwise raise
+    # [:raise] raise LimitReached
+    # [:send]  send anyway and count the email
+    attr_reader :on_limit
+
+    # What to do when Redis or the database fails: +:send+ (default) or +:raise+.
+    attr_reader :on_store_error
+
+    # What to do outside a background job: +:count+ (default) counts the email
+    # without waiting, +:wait+ treats it as if it were in a job.
+    attr_reader :outside_jobs
+
+    def initialize
+      @max_wait = 5.0
+      @on_limit = :auto
+      @on_store_error = :send
+      @outside_jobs = :count
+    end
+
+    def max_wait=(value)
+      @max_wait = Settings.max_wait(value)
+    end
+
+    def on_limit=(value)
+      @on_limit = Settings.one_of(:on_limit, value, Settings::ON_LIMIT)
+    end
+
+    def on_store_error=(value)
+      @on_store_error = Settings.one_of(:on_store_error, value, %i[send raise])
+    end
+
+    def outside_jobs=(value)
+      @outside_jobs = Settings.one_of(:outside_jobs, value, %i[count wait])
+    end
+
+    # Keeps the counts in Redis. Takes a +Redis+ or +RedisClient+, or a
+    # connection pool of either.
+    def redis=(client)
+      raise ConfigurationError, "redis must be a Redis client, not nil" if client.nil?
+
+      require_relative "redis_store"
+      use_store RedisStore.new(client)
+    end
+
+    # Keeps the counts in a SQL database. Takes a name from database.yml.
+    def database=(name)
+      unless name.is_a?(Symbol) || name.is_a?(String)
+        raise ConfigurationError, "database must be a name from database.yml, not #{name.inspect}"
+      end
+
+      require_relative "database_store"
+      use_store DatabaseStore.new(name.to_sym)
+    end
+
+    def store # :nodoc:
+      @store || raise(ConfigurationError, "ActionMailerPacer needs a store: set config.redis or config.database")
+    end
+
+    def check_store!(environment) # :nodoc:
+      @store&.check!(environment)
+    end
+
+    private
+
+    def use_store(store)
+      if @store && @store.class != store.class
+        raise ConfigurationError, "set config.redis or config.database, not both"
+      end
+
+      @store = store
+    end
+  end
+end
