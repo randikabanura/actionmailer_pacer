@@ -5,7 +5,8 @@ require "active_record"
 module ActionMailerPacer
   # Keeps the counts in a SQL database. The rows, by limit_key:
   #
-  # [lock:NAME]            locked while booking any limit of that name
+  # [lock:NAME]            locked while booking any limit of that name; MySQL has
+  #                        one row, lock:, for all names
   # [spaced:PERIOD:NAME]   value is the time from which the next email may go
   # [counted:PERIOD:NAME]  one row per block, value is the emails sent in it
   # [line:...]             the same two, for what refused jobs plan to send later
@@ -126,13 +127,12 @@ module ActionMailerPacer
 
     # A refused email joins the +line+, +:normal+ or +:high+, if there is one.
     def book(name, limits, cost:, max_wait:, line: nil)
-      lock_key = "lock:#{name}"
       tallies = tallies(name, limits, line)
       max_wait_us = max_wait && (max_wait * 1_000_000).round
 
       with_connection do
         retry_once_when_locked do
-          with_lock(lock_key) { |now| book_or_refuse(tallies, now, cost, max_wait_us) }
+          with_lock(lock_key(name)) { |now| book_or_refuse(tallies, now, cost, max_wait_us) }
         end
       end
     end
@@ -168,10 +168,16 @@ module ActionMailerPacer
       end
     end
 
+    # MySQL also locks rows and gaps next to those a query needs, which can belong
+    # to another name. Two senders could then wait for each other, so there they
+    # all take the same lock first.
+    def lock_key(name) = mysql? ? "lock:" : "lock:#{name}"
+
+    def mysql? = adapter.match?(/mysql|trilogy/)
+
     # Yields the time after getting the lock.
     def with_lock(key, create: true, &block)
-      # Names the whole unique key. With only part of it, MySQL also locks the gap
-      # next to the row, and whoever has the lock then cannot add rows there.
+      # Names the whole unique key, so MySQL locks no gap next to the row.
       lock_row = Counter.where(limit_key: key, block: 0)
 
       result = Counter.transaction do
@@ -234,7 +240,7 @@ module ActionMailerPacer
     end
 
     def sqlite_before_rails_8?
-      ActiveRecord.version < Gem::Version.new("8.0") && Record.connection_db_config.adapter.include?("sqlite")
+      ActiveRecord.version < Gem::Version.new("8.0") && adapter.include?("sqlite")
     end
 
     # Before Rails 8, a thread that waits for SQLite's lock stops all others, also
@@ -260,12 +266,11 @@ module ActionMailerPacer
       end
     end
 
+    def adapter = Record.connection_db_config.adapter
+
     def clock
-      @clock ||= begin
-        adapter = Record.connection_db_config.adapter
-        CLOCKS.find { |pattern, _| pattern.match?(adapter) }&.last ||
-          raise(Error, "the #{adapter} database adapter is not supported")
-      end
+      @clock ||= CLOCKS.find { |pattern, _| pattern.match?(adapter) }&.last ||
+                 raise(Error, "the #{adapter} database adapter is not supported")
     end
   end
 end

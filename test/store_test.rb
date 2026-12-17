@@ -401,7 +401,7 @@ class DatabaseStoreRealClockTest < PacerTest
 
   def with_lock(&block)
     store = ActionMailerPacer.config.store
-    store.send(:with_connection) { store.send(:with_lock, "lock:ses", &block) }
+    store.send(:with_connection) { store.send(:with_lock, store.send(:lock_key, "ses"), &block) }
   end
 
   def test_an_open_transaction_does_not_hold_up_other_senders
