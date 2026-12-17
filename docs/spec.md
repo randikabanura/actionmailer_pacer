@@ -75,7 +75,7 @@ end
   - **Spaced:** emails are spread evenly. 12 per second means one every 83 ms. Default for time frames up to 1 minute.
   - **Counted:** emails go at any speed until the count is used up. Default for longer time frames.
 
-  `mode: :spaced` or `mode: :counted` overrides the default.
+  `mode: :spaced` or `mode: :counted` overrides the default for one limit. `config.spaced_up_to` moves the 1-minute boundary for all limits.
 - **R5.** Counted limits cover a rolling period, such as the last 24 hours, not a calendar day.
 - **R6.** Use the clock of the Redis or database server, never the clock of the app server.
 
@@ -191,7 +191,7 @@ A script that uses several keys fails on a cluster if the keys are on different 
 
 ### Issue 12: database locks and open transactions
 
-The database store locks one row per limit name while it books. One lock covers all limits of that name, so two senders cannot deadlock. If it used the app's own connection inside an open transaction, the lock would last until that transaction ends and hold up every other sender. A rollback would also undo the booking.
+The database store locks one row per limit name while it books. One lock covers all limits of that name, so two senders cannot deadlock. MySQL is the exception: there, all names share one lock row (see below). If it used the app's own connection inside an open transaction, the lock would last until that transaction ends and hold up every other sender. A rollback would also undo the booking.
 
 **Answer:** use a separate connection pool, even when the table is in the app's main database. Never hold the lock while waiting. This costs up to one extra connection per sending thread.
 
@@ -201,7 +201,7 @@ If the database reports a deadlock or a busy file, try once more. Nothing was bo
 
 Two more findings from the first CI run:
 
-- **MySQL:** the query that takes the lock must name the whole unique key. With only part of it, MySQL also locks the gap next to the row, and the sender that has the lock deadlocks when it adds a block.
+- **MySQL:** a query also locks rows and gaps next to the ones it needs, which can belong to another name. Two senders with different names then deadlocked while adding and deleting blocks. So on MySQL all names share one lock row, which every sender takes first. Bookings for different names wait for each other there, but only for the few queries of a booking.
 - **SQLite before Rails 8:** a thread that waits for the lock stops all other threads, also the one that has the lock. The gem sets its own wait on its connections, which lets them run. Solid Queue has the same problem on its own connections, so its tests with SQLite need Rails 8.
 
 ### Issue 13: how to hand out places in line
@@ -288,6 +288,7 @@ Decided on 2026-12-17: the gem will be public.
 | Where | Change |
 |---|---|
 | R3 | Skip the placeholder message Rails uses when a mailer method never calls `mail` |
+| R4 | `spaced_up_to` makes the default kind of limit configurable |
 | R10, issue 1 | New default `:auto`; raising after a send causes duplicates on retry |
 | R11 | A place in line for each job instead of random spreading |
 | R12 | Native Sidekiq jobs count as background jobs |

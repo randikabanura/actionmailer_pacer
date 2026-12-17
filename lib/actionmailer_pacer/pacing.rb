@@ -9,7 +9,7 @@ module ActionMailerPacer
       @name = check_name(name)
       @limits = limits
       @count_by = Settings.one_of(:count_by, count_by, %i[recipient message])
-      @max_wait = Settings.max_wait(max_wait) unless max_wait.nil?
+      @max_wait = Settings.seconds(:max_wait, max_wait) unless max_wait.nil?
       @on_limit = Settings.one_of(:on_limit, on_limit, Settings::ON_LIMIT) unless on_limit.nil?
       @condition = binding.local_variable_get(:if)
       @fixed_limits = read_limits

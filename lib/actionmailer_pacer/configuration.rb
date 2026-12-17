@@ -5,6 +5,11 @@ module ActionMailerPacer
     # The longest time in seconds to wait inside a job. Default 5.
     attr_reader :max_wait
 
+    # The longest time frame in seconds that is spaced when a limit has no +mode+.
+    # Longer ones are counted. Default 60; with 0, all are counted. Mailers read
+    # it when they load, so set it in an initializer.
+    attr_reader :spaced_up_to
+
     # What to do when the wait is longer than +max_wait+ and the job cannot go
     # back in the queue, because that would repeat other work or other emails:
     # [:auto]  send if this job has already sent an email, otherwise raise
@@ -21,13 +26,18 @@ module ActionMailerPacer
 
     def initialize
       @max_wait = 5.0
+      @spaced_up_to = 60.0
       @on_limit = :auto
       @on_store_error = :send
       @outside_jobs = :count
     end
 
     def max_wait=(value)
-      @max_wait = Settings.max_wait(value)
+      @max_wait = Settings.seconds(:max_wait, value)
+    end
+
+    def spaced_up_to=(value)
+      @spaced_up_to = Settings.seconds(:spaced_up_to, value)
     end
 
     def on_limit=(value)

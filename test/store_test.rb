@@ -401,7 +401,7 @@ class DatabaseStoreRealClockTest < PacerTest
 
   def with_lock(&block)
     store = ActionMailerPacer.config.store
-    store.send(:with_connection) { store.send(:with_lock, "lock:ses", &block) }
+    store.send(:with_connection) { store.send(:with_lock, store.send(:lock_key, "ses"), &block) }
   end
 
   def test_an_open_transaction_does_not_hold_up_other_senders
@@ -431,16 +431,19 @@ class DatabaseStoreRealClockTest < PacerTest
     assert_operator time, :<, 3
   end
 
-  # Every booking adds a row here, next to the row that the others wait for.
+  # Different names, whose rows are next to each other. Most bookings add a row
+  # and delete an old one.
   def test_parallel_bookings_do_not_deadlock
     deadlocks = 0
     count = lambda do |*, payload|
       deadlocks += 1 if payload[:exception_object].is_a?(ActiveRecord::Deadlocked)
     end
     limit = counted(1000, 0.1)
+    names = Array.new(4) { |i| "name#{i}" }
+    names.each { |name| book(limit, name: name) } # Creates the rows for the locks.
     ActiveSupport::Notifications.subscribed(count, "sql.active_record") do
       Array.new(8) do |i|
-        Thread.new { 25.times { book(limit, name: "name#{i % 2}") } }
+        Thread.new { 100.times { |j| book(limit, name: names[(i + j) % 4]) } }
       end.each(&:join)
     end
     assert_equal 0, deadlocks

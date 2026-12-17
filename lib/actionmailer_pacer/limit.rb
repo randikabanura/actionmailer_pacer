@@ -25,7 +25,7 @@ module ActionMailerPacer
       unless Settings.number?(per) && per.to_f >= 0.001
         raise ConfigurationError, "per must be a time frame, such as 1.second, not #{per.inspect}"
       end
-      mode = options.fetch(:mode) { per.to_f <= 60 ? :spaced : :counted }
+      mode = options.fetch(:mode) { per.to_f <= ActionMailerPacer.config.spaced_up_to ? :spaced : :counted }
       mode = Settings.one_of(:mode, mode, Settings::MODES)
       new(count: count, period: per.to_f, mode: mode, reserve: check_reserve(options.fetch(:reserve, 0), count, mode))
     end
