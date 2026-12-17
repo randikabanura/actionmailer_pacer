@@ -2,7 +2,7 @@
 
 All notable changes to this gem are listed here. It follows [semantic versioning](https://semver.org). Before 1.0, a minor version can change the interface.
 
-## 0.1.0 (not yet released)
+## 0.1.0 (2026-12-17)
 
 First version.
 
