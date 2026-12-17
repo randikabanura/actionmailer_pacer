@@ -18,7 +18,8 @@ class StoppedClock
   end
 
   class Redis
-    SCRIPTS = [ActionMailerPacer::RedisStore::BOOK, ActionMailerPacer::RedisStore::USAGE].freeze
+    SCRIPTS = [ActionMailerPacer::RedisStore::BOOK, ActionMailerPacer::RedisStore::USAGE,
+               ActionMailerPacer::RedisStore::PAUSE].freeze
 
     def initialize(clock, client)
       @clock = clock

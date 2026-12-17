@@ -5,12 +5,13 @@ module ActionMailerPacer
   class Pacing # :nodoc:
     attr_reader :name, :count_by
 
-    def initialize(name, limits:, count_by: :recipient, max_wait: nil, on_limit: nil, if: nil)
+    def initialize(name, limits:, count_by: :recipient, max_wait: nil, on_limit: nil, throttled_by: nil, if: nil)
       @name = check_name(name)
       @limits = limits
       @count_by = Settings.one_of(:count_by, count_by, %i[recipient message])
       @max_wait = Settings.seconds(:max_wait, max_wait) unless max_wait.nil?
       @on_limit = Settings.one_of(:on_limit, on_limit, Settings::ON_LIMIT) unless on_limit.nil?
+      @throttled_by = Settings.callable(:throttled_by, throttled_by)
       @condition = binding.local_variable_get(:if)
       @fixed_limits = read_limits
     end
@@ -23,6 +24,7 @@ module ActionMailerPacer
 
     def max_wait = @max_wait || ActionMailerPacer.config.max_wait
     def on_limit = @on_limit || ActionMailerPacer.config.on_limit
+    def throttled_by = @throttled_by || ActionMailerPacer.config.throttled_by
 
     def applies_to?(mailer)
       case @condition

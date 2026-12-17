@@ -75,6 +75,7 @@ class StoreAgreementTest < PacerTest
     sent = []
     steps.times do
       now += step_length
+      pause(now, @random.rand(20.0)) if @random.rand < 0.02
       cost = @random.rand(1..4)
       max_wait = yield
       redis, database = book(now, cost, max_wait, longest_place: [nil, @random.rand(60.0), 10_000].sample(random: @random))
@@ -82,6 +83,11 @@ class StoreAgreementTest < PacerTest
       sent << [now + (redis.wait * 1_000_000).round, cost] if redis.booked?
     end
     sent
+  end
+
+  def pause(now, seconds)
+    clock.now = now
+    @stores.each { |store| store.pause("ses", seconds) }
   end
 
   # Mostly busy, with a quiet hour or so now and then.

@@ -4,6 +4,19 @@ module ActionMailerPacer
   # Books room for one email. Then lets it go, waits, puts the job back in the
   # queue, drops the email or raises.
   class Pacer # :nodoc:
+    # Added to a delivery method, to tell its errors from those that the app's own
+    # +after_deliver+ raises once the email is out.
+    module RememberError
+      attr_reader :actionmailer_pacer_error
+
+      def deliver!(...)
+        super
+      rescue StandardError => e
+        @actionmailer_pacer_error = e
+        raise
+      end
+    end
+
     # False for the placeholder Action Mailer uses when a mailer method never
     # calls +mail+, and when deliveries are turned off.
     def self.delivering?(message)
@@ -21,6 +34,8 @@ module ActionMailerPacer
     # Returns :expired when the email must not be sent.
     def call
       return unless paced?
+
+      @message.delivery_method.singleton_class.prepend(RememberError) if @pacing.throttled_by
       return book(max_wait: nil) if @run ? @run.send_anyway? : config.outside_jobs == :count
 
       postponable = @run&.can_postpone?(@mailer.class)
@@ -38,12 +53,52 @@ module ActionMailerPacer
         expire(booking.wait)
       else
         error = LimitReached.new(@pacing.name, booking.wait)
-        postpone(booking, error, time_left) if postponable
+        postpone(booking, time_left, error: error, send_anyway: send_anyway?) if postponable
         refuse(error, booking.wait)
       end
     end
 
+    # Returns for how many seconds to pause after this error, or nil when it does
+    # not mean that the provider wants fewer emails.
+    def pause_after(error)
+      method = @message.delivery_method
+      return unless method.is_a?(RememberError) && error.equal?(method.actionmailer_pacer_error)
+
+      seconds = @pacing.throttled_by.call(error) || return
+      return seconds.to_f if Settings.number?(seconds) && !seconds.negative?
+
+      raise ConfigurationError, "throttled_by must return a number of seconds or nil, not #{seconds.inspect}"
+    end
+
+    # The provider refused the email. Pauses the limit for all processes and puts
+    # the job back in the queue. Returns if it cannot, or :expired when the email
+    # must not be sent anymore.
+    def refused(error, pause)
+      ActionMailerPacer.instrument(:throttled, payload(wait: pause))
+      @mailer.logger&.warn("[actionmailer_pacer] The provider refused an email of #{@mailer.class.name}. " \
+                           "Pausing #{@pacing.name} for #{pause.round(1)} seconds")
+      postponable = @run&.can_postpone?(@mailer.class)
+      time_left = remaining_time if postponable
+      booking = hold_back(pause, postponable, time_left)
+      return unless postponable
+      return expire(booking.wait) if time_left && booking.wait > time_left
+
+      postpone(booking, time_left, error: error, refused: true)
+    end
+
     private
+
+    # Pauses the limit, and finds this email's place in line after the pause.
+    def hold_back(pause, postponable, time_left)
+      config.store.pause(@pacing.name, pause)
+      return unless postponable
+
+      config.store.book(@pacing.name, limits, cost: cost, max_wait: 0, line: @priority, longest_place: time_left)
+    rescue StandardError => e
+      ActionMailerPacer.instrument(:store_error, payload(error: e, sent: false))
+      report(e, "Could not pause")
+      Booking.new(booked: false, wait: pause, place: pause)
+    end
 
     def config = ActionMailerPacer.config
     def limits = @limits ||= @pacing.limits.map { |limit| limit.for_priority(@priority) }
@@ -78,8 +133,8 @@ module ActionMailerPacer
       :expired
     end
 
-    def postpone(booking, error, time_left)
-      place = booking.place
+    def postpone(booking, time_left, **reason)
+      place = booking.place || booking.wait
       # A counted limit frees a whole block at once. With no spaced limit to keep
       # the jobs apart, spread them over the next block.
       place += rand * limits.map(&:block_us).max / 1_000_000.0 if limits.all?(&:counted?)
@@ -87,8 +142,7 @@ module ActionMailerPacer
       # still gets its chances. It comes back at a random time, to keep them apart.
       place = booking.wait + (rand * (time_left - booking.wait)) if time_left && place > time_left
 
-      @run.postpone(JobRun::Postponement.new(place: place, error: error, send_anyway: send_anyway?,
-                                             payload: payload(wait: booking.wait)))
+      @run.postpone(JobRun::Postponement.new(place: place, payload: payload(wait: booking.wait), **reason))
     end
 
     def refuse(error, wait)
@@ -124,15 +178,15 @@ module ActionMailerPacer
         ActionMailerPacer.instrument(:store_error, payload(error: e, sent: sent))
         raise StoreError, "Could not book the #{@pacing.name} sending limit: #{e.class}" unless sent
 
-        report(e)
+        report(e, "Sent without pacing")
         nil
       end
     end
 
-    def report(error)
+    def report(error, outcome)
       ActiveSupport.error_reporter.report(error, handled: true, severity: :warning,
                                                  context: { limit: @pacing.name }, source: "actionmailer_pacer")
-      @mailer.logger&.warn("[actionmailer_pacer] Sent without pacing, the store failed: #{error.class}: #{error.message}")
+      @mailer.logger&.warn("[actionmailer_pacer] #{outcome}, the store failed: #{error.class}: #{error.message}")
     end
   end
 end

@@ -24,6 +24,11 @@ module ActionMailerPacer
     # without waiting, +:wait+ treats it as if it were in a job.
     attr_reader :outside_jobs
 
+    # A lambda that recognizes the provider's "too fast" errors. Takes an error and
+    # returns how many seconds to pause all mail under the same limit name, or nil
+    # for any other error. Not set by default.
+    attr_reader :throttled_by
+
     def initialize
       @max_wait = 5.0
       @spaced_up_to = 60.0
@@ -50,6 +55,10 @@ module ActionMailerPacer
 
     def outside_jobs=(value)
       @outside_jobs = Settings.one_of(:outside_jobs, value, %i[count wait])
+    end
+
+    def throttled_by=(value)
+      @throttled_by = Settings.callable(:throttled_by, value)
     end
 
     # Keeps the counts in Redis. Takes a +Redis+ or +RedisClient+, also one for

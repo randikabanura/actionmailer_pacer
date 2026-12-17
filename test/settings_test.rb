@@ -94,6 +94,7 @@ class SettingsTest < PacerTest
     refute_allowed(/count_by/) { declare(count_by: :domain) }
     refute_allowed(/on_limit/) { declare(on_limit: :ignore) }
     refute_allowed(/max_wait/) { declare(max_wait: -1) }
+    refute_allowed(/throttled_by/) { declare(throttled_by: IOError) }
   end
 
   def test_rejects_different_limits_under_one_name
@@ -159,6 +160,7 @@ class SettingsTest < PacerTest
     refute_allowed(/max_wait/) { ActionMailerPacer.configure { |c| c.max_wait = nil } }
     refute_allowed(/spaced_up_to/) { ActionMailerPacer.configure { |c| c.spaced_up_to = -1 } }
     refute_allowed(/spaced_up_to/) { ActionMailerPacer.configure { |c| c.spaced_up_to = :day } }
+    refute_allowed(/throttled_by/) { ActionMailerPacer.configure { |c| c.throttled_by = true } }
     refute_allowed(/both/) do
       ActionMailerPacer.configure do |c|
         c.redis = Object.new

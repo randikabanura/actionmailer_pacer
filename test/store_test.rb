@@ -246,6 +246,65 @@ module StoreTests
     end
   end
 
+  # Pauses
+
+  def pause(seconds, name: "ses") = ActionMailerPacer.config.store.pause(name, seconds)
+
+  def test_nothing_goes_during_a_pause
+    daily = counted(5, 1.day)
+    pause 10
+    [[TEN_PER_SECOND], [daily], [TEN_PER_SECOND, daily]].each do |limits|
+      refused = book(*limits)
+      refute refused.booked?
+      assert_in_delta 10, refused.wait
+    end
+    assert_equal 0, book(name: "other").wait
+    clock.pass 10
+    assert_equal 0, book.wait
+  end
+
+  def test_a_short_pause_is_waited_for_and_emails_stay_spaced
+    pause 2
+    assert_waits [2, 2.1, 2.2], Array.new(3) { book.wait }
+  end
+
+  def test_a_pause_adds_to_a_longer_wait_of_the_limit_itself
+    book(cost: 50, max_wait: nil)
+    pause 2
+    assert_in_delta 5, book(max_wait: 0).wait
+  end
+
+  def test_a_pause_can_get_longer_but_not_shorter
+    pause 10
+    pause 3
+    assert_in_delta 10, book(max_wait: 0).wait
+    clock.pass 5
+    pause 10
+    assert_in_delta 10, book(max_wait: 0).wait
+    pause 0
+    assert_in_delta 10, book(max_wait: 0).wait
+  end
+
+  def test_emails_that_never_wait_go_during_a_pause
+    pause 10
+    assert book(max_wait: nil).booked?
+  end
+
+  def test_places_come_after_the_pause_and_follow_each_other
+    pause 10
+    assert_waits [10, 10.1, 10.2], Array.new(3) { place }
+    assert_waits [10, 10.1], Array.new(2) { place(line: :high) }
+  end
+
+  # Without room for the pause, all that do not fit would come back when it ends.
+  def test_places_on_a_counted_limit_are_spread_after_a_long_pause
+    limit = counted(2, 1)
+    pause 100
+    first, _, third, = places = Array.new(4) { place(limit) }
+    assert_in_delta 100, first, 0.01
+    assert_operator third, :>, 100.9, places.inspect
+  end
+
   # Usage
 
   def test_usage_of_a_counted_limit

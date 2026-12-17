@@ -93,6 +93,8 @@ end
 
 - **R22.** With `pace_expiry`, drop an email from `deliver_later` that cannot go out in time, and publish an event. The time starts when the email was first meant to go and includes all time in the queue. See issue 14.
 
+- **R23.** When the provider refuses an email and `throttled_by` recognizes the error, pause all mail of that name in all processes for the time it returns. Put the job back in the queue under the conditions of R9, without using a retry attempt. Otherwise raise the provider's error. Not set by default. See issue 15.
+
 ### Where the email is sent from
 
 - **R12.** Outside a background job, for example in a web request, count the email but never wait. Make this configurable. Native Sidekiq jobs, which do not go through Active Job, count as background jobs: they can wait but not be rescheduled.
@@ -105,7 +107,7 @@ end
 
 ### Visibility
 
-- **R16.** Publish `ActiveSupport::Notifications` events: `wait`, `reschedule`, `limit_reached`, `expired` and `store_error`, each followed by `.actionmailer_pacer`.
+- **R16.** Publish `ActiveSupport::Notifications` events: `wait`, `reschedule`, `limit_reached`, `expired`, `throttled` and `store_error`, each followed by `.actionmailer_pacer`.
 - **R17.** `ActionMailerPacer.usage(:ses)` returns what is used and what is left for each limit. It takes the limits from the mailer that last declared the name, so a mailer that uses it must be loaded. For a spaced limit, "used" is how many emails are booked ahead.
 - **R18.** Never put email addresses or subjects in the store, events or logs.
 
@@ -231,6 +233,17 @@ Dropping an email is final, so the gem only does it when it is certain. Booked r
 
 A dropped email does not count as sent (R9), and the job ends without an error, because a retry could not help.
 
+### Issue 15: the provider still says "too fast"
+
+There is no standard error for this, and a similar error can be about one address, such as a full mailbox. A wrong guess would pause all mail.
+
+**Answer:** the gem does not guess. The app's lambda recognizes the error and gives the length of the pause. There is no hidden default.
+
+- **In the store,** a pause is a time until which no limit of the name has room. The rest of the arithmetic stays the same, so waiting, places in line and `on_limit` work as usual. A second refusal can make a pause longer, never shorter, so ten refusals at once count as about one.
+- **The error must come from the delivery method.** An `after_deliver` callback can raise a similar error from another service, when the email is already out. Putting the job back would then send it twice.
+- **A refused email does not count as sent** (R9), because the provider did not accept it.
+- **If the store fails,** the job still goes back in the queue, only without a pause for the others.
+
 ## 6. Build plan
 
 1. **Spaced limits.** Both stores, settings, `before_deliver` hook, waiting, recipient count, store failure, `on_limit`. One spaced limit per name. (R3, R6, R7, R10, R12 to R15, R20, R21)
@@ -320,6 +333,7 @@ Decided on 2026-12-17: the gem will be public.
 | Where | Change |
 |---|---|
 | R22, issue 14 | `pace_expiry` drops emails that cannot go out in time |
+| R23, issue 15 | `throttled_by` pauses a limit when the provider says "too fast" |
 | R15 | Conflicting or repeated `pace_deliveries` raise an error |
 | Issue 12 | A limit on how long one process can keep the database lock |
 | R20 | Tests with Redis Cluster, MariaDB and `mysql2` |

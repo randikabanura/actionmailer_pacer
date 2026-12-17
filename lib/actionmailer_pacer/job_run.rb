@@ -6,8 +6,11 @@ module ActionMailerPacer
   class JobRun # :nodoc:
     KEY = :actionmailer_pacer_job_run
 
-    # Why and when a job should come back.
-    Postponement = Data.define(:place, :error, :send_anyway, :payload)
+    # Why and when a job should come back. +refused+ when the provider refused the
+    # email, rather than the gem.
+    Postponement = Data.define(:place, :error, :send_anyway, :refused, :payload) do
+      def initialize(refused: false, send_anyway: false, **) = super
+    end
 
     class << self
       def current = ActiveSupport::IsolatedExecutionState[KEY]
@@ -90,7 +93,9 @@ module ActionMailerPacer
           return
         end
 
-        ActionMailerPacer.instrument(:limit_reached, payload.merge(sent: postponement.send_anyway))
+        unless postponement.refused
+          ActionMailerPacer.instrument(:limit_reached, payload.merge(sent: postponement.send_anyway))
+        end
         raise postponement.error unless postponement.send_anyway
 
         JobRun.track(job: self, send_anyway: true) { super() }

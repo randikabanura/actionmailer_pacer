@@ -1,7 +1,8 @@
 -- Books room for one email on all limits of a name, or on none of them.
 -- Times are in microseconds.
 --
--- KEYS  first one per limit, with what is booked:
+-- KEYS  first the pause: a string, the time until which no limit has room
+--       then one per limit, with what is booked:
 --         spaced:  a string, the time from which the next email may go
 --         counted: a hash of block number => emails sent in that block
 --       then one per limit in the same form, with what refused jobs plan to
@@ -83,13 +84,15 @@ end
 -- First find the earliest time at which every limit has room. From then on they
 -- all keep having room, so the latest of their times is right for all of them.
 local limits = {}
-local send_at = now
+local number_of_limits = (#KEYS - 1) / 2
+local start = math.max(now, tonumber(redis.call('GET', KEYS[1]) or 0))
+local send_at = start
 
-for i = 1, #KEYS / 2 do
+for i = 1, number_of_limits do
   local at = 4 + (i - 1) * 4
   local limit = {
-    key = KEYS[i],
-    line_key = KEYS[#KEYS / 2 + i],
+    key = KEYS[1 + i],
+    line_key = KEYS[1 + number_of_limits + i],
     mode = ARGV[at + 1],
     count = tonumber(ARGV[at + 2]),
     period = tonumber(ARGV[at + 3]),
@@ -133,7 +136,7 @@ if max_wait >= 0 and wait > max_wait then
       place = math.max(place, room_at(limit, all))
       -- By then everything booked now has expired. Jobs whose place is further
       -- away come back at that time and join the line again.
-      furthest = math.max(furthest or 0, now + limit.period + limit.block)
+      furthest = math.max(furthest or 0, start + limit.period + limit.block)
     end
   end
 

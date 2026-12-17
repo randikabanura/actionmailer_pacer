@@ -21,6 +21,12 @@ module ActionMailerPacer
       raise ConfigurationError, "#{setting} must be a number of seconds, 0 or more, not #{value.inspect}"
     end
 
+    def callable(setting, value)
+      return value if value.nil? || value.respond_to?(:call)
+
+      raise ConfigurationError, "#{setting} must be a lambda that takes an error, not #{value.inspect}"
+    end
+
     def number?(value)
       value.is_a?(ActiveSupport::Duration) || (value.is_a?(Numeric) && value.real? && value.to_f.finite?)
     end

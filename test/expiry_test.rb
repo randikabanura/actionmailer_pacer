@@ -61,7 +61,7 @@ module ExpiryTests
   def queued = ActiveJob::Base.queue_adapter.enqueued_jobs
 
   # Both the app's clock and the store's.
-  def pass(seconds)
+  def advance(seconds)
     travel seconds
     clock.pass seconds
   end
@@ -89,7 +89,7 @@ module ExpiryTests
 
   def test_sends_an_email_that_is_in_time
     CodeMailer.hello.deliver_later
-    pass 59
+    advance 59
     run_next
     assert_equal 1, MemoryDelivery.deliveries.size
     assert_empty @events
@@ -97,7 +97,7 @@ module ExpiryTests
 
   def test_drops_an_email_that_starts_too_late
     CodeMailer.hello.deliver_later
-    pass 61
+    advance 61
     run_next
     assert_dropped age: 61, wait: nil
     assert_equal 0, book.wait # It used no room.
@@ -106,7 +106,7 @@ module ExpiryTests
   def test_drops_an_email_at_once_when_there_is_no_room_in_time
     fill 100
     CodeMailer.hello.deliver_later
-    pass 10
+    advance 10
     run_next
     assert_dropped age: 10, wait: 90
     assert_in_delta 90, book(line: :normal).place # It did not join the line.
@@ -114,7 +114,7 @@ module ExpiryTests
 
   def test_does_not_wait_beyond_the_expiry
     CodeMailer.hello.deliver_later
-    pass 57
+    advance 57
     fill 4 # Less than max_wait.
     run_next
     assert_dropped age: 57, wait: 4
@@ -125,7 +125,7 @@ module ExpiryTests
     CodeMailer.hello.deliver_later
     run_next
     assert_in_delta Time.now.to_f + 20, queued.first[:at]
-    pass 20
+    advance 20
     run_next
     assert_equal 1, MemoryDelivery.deliveries.size
     assert_empty @events
@@ -138,7 +138,7 @@ module ExpiryTests
       CodeMailer.hello.deliver_later if queued.empty?
       run_next
       assert_equal 1, queued.size
-      pass 25
+      advance 25
     end
     fill 12
     run_next
@@ -150,19 +150,19 @@ module ExpiryTests
     RetryingCodeMailer.hello.deliver_later
     run_next
     assert_equal 1, queued.size
-    pass 61
+    advance 61
     run_next
     assert_dropped mailer: "RetryingCodeMailer", age: 61
   end
 
   def test_the_time_of_a_scheduled_email_starts_when_it_is_due
     CodeMailer.hello.deliver_later(wait: 1.hour)
-    pass 1.hour + 59
+    advance 1.hour + 59
     run_next
     assert_equal 1, MemoryDelivery.deliveries.size
 
     CodeMailer.hello.deliver_later(wait: 1.hour)
-    pass 1.hour + 61
+    advance 1.hour + 61
     MemoryDelivery.deliveries.clear
     run_next
     assert_dropped age: 61
@@ -192,19 +192,19 @@ module ExpiryTests
 
   def test_a_subclass_inherits_the_expiry_and_can_turn_it_off
     InheritingCodeMailer.hello.deliver_later
-    pass 61
+    advance 61
     run_next
     assert_dropped mailer: "InheritingCodeMailer", age: 61
 
     LastingMailer.hello.deliver_later
-    pass 1.day
+    advance 1.day
     run_next
     assert_equal 1, MemoryDelivery.deliveries.size
   end
 
   def test_a_dropped_email_does_not_count_as_sent
     CodeMailer.hello.deliver_later
-    pass 61
+    advance 61
     fill 20
     ActionMailerPacer.in_job do |run|
       run_next
@@ -217,7 +217,7 @@ module ExpiryTests
     config = ActionMailerPacer.config
     def (config.store).book(...) = raise("down")
     CodeMailer.hello.deliver_later
-    pass 61
+    advance 61
     run_next
     assert_dropped age: 61
   end
@@ -225,7 +225,7 @@ module ExpiryTests
   # Only deliver_later tells when the email was meant to go.
   def test_other_emails_never_expire
     CodeJob.perform_later
-    pass 61
+    advance 61
     run_next
     CodeMailer.hello.deliver_now
     ActionMailer::MailDeliveryJob.perform_now("CodeMailer", "hello", "deliver_now", args: [])

@@ -37,6 +37,8 @@ class RedisClusterTest < PacerTest
         assert_equal [true, true, true, false], bookings.map(&:booked?)
         assert_operator bookings.last.place, :>, 80_000
         assert_equal 3, store.used(limit, LIMITS).last
+        store.pause(limit, 100_000)
+        assert_operator store.book(limit, LIMITS, cost: 1, max_wait: 5).wait, :>, 99_000
       end
     end
   end
