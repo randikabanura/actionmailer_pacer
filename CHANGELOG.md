@@ -2,7 +2,7 @@
 
 All notable changes to this gem are listed here. It follows [semantic versioning](https://semver.org).
 
-## 1.0.0 (not released yet)
+## 1.0.0 (2026-12-17)
 
 - Add `pace_expiry`, which drops an email that cannot go out in time, such as a login code, and publishes the `expired` event.
 - Add `throttled_by`, which pauses a limit in all processes when the provider says "too fast", puts the email back in the queue and publishes the `throttled` event. Not set by default.
