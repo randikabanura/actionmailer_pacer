@@ -3,8 +3,11 @@
 require "test_helper"
 
 class SettingsTest < PacerTest
-  def declare(name = :ses, limits: [{ count: 10, per: 1.second }], **options)
-    Class.new(ActionMailer::Base) { pace_deliveries(name, limits: limits, **options) }
+  TEN_PER_SECOND = [{ count: 10, per: 1.second }].freeze
+
+  # A name of its own for each, because mailers that share one must agree.
+  def declare(name = "limit#{@names = @names.to_i + 1}", parent: ActionMailer::Base, limits: TEN_PER_SECOND, **options)
+    Class.new(parent) { pace_deliveries(name, limits: limits, **options) }
   end
 
   def refute_allowed(message, &block)
@@ -91,6 +94,62 @@ class SettingsTest < PacerTest
     refute_allowed(/count_by/) { declare(count_by: :domain) }
     refute_allowed(/on_limit/) { declare(on_limit: :ignore) }
     refute_allowed(/max_wait/) { declare(max_wait: -1) }
+  end
+
+  def test_rejects_different_limits_under_one_name
+    declare(:ses)
+    message = /anonymous mailer and an anonymous mailer both use pace_deliveries "ses"/
+    refute_allowed(message) { declare(:ses, limits: [{ count: 11, per: 1.second }]) }
+    refute_allowed(message) { declare("ses", limits: [*TEN_PER_SECOND, { count: 100, per: 1.day }]) }
+    refute_allowed(message) { declare(:ses, parent: declare, limits: [{ count: 10, per: 2.seconds }]) }
+  end
+
+  def test_a_rejected_mailer_does_not_change_the_usage
+    TestStores.use(:redis)
+    declare(:ses)
+    refute_allowed(/different limits/) { declare(:ses, limits: [{ count: 11, per: 1.second }]) }
+    assert_equal [10], ActionMailerPacer.usage(:ses).map(&:count)
+  end
+
+  def test_accepts_the_same_limits_under_one_name
+    day = { count: 100, per: 1.day, reserve: 10 }
+    declare(:ses, limits: [*TEN_PER_SECOND, day])
+    declare(:ses, limits: [{ **day, per: 24.hours, mode: :counted }, *TEN_PER_SECOND], count_by: :message)
+    refute_allowed(/different/) { declare(:ses, limits: [*TEN_PER_SECOND, { **day, reserve: 11 }]) }
+  end
+
+  # Their numbers can change at any time, so there is nothing to compare.
+  def test_does_not_compare_limits_from_a_lambda
+    declare(:ses)
+    declare(:ses, limits: -> { [{ count: 11, per: 1.second }] })
+    declare(:ses)
+  end
+
+  def test_accepts_new_limits_after_a_reload
+    declare(:ses)
+    ActionMailerPacer.forget_declared_limits
+    declare(:ses, limits: [{ count: 11, per: 1.second }])
+  end
+
+  def test_rejects_a_second_pace_deliveries_in_one_mailer
+    refute_allowed(/twice/) do
+      Class.new(ActionMailer::Base) do
+        pace_deliveries :second, limits: TEN_PER_SECOND
+        pace_deliveries :day, limits: [{ count: 100, per: 1.day }]
+      end
+    end
+  end
+
+  def test_a_subclass_can_replace_the_limits
+    child = declare(:child, parent: declare(:parent))
+    assert_equal "child", child._delivery_pacing.name
+    assert_equal "child", Class.new(child)._delivery_pacing.name
+  end
+
+  def test_rejects_a_bad_expiry
+    [0, -1, "10", :day].each do |time|
+      refute_allowed(/pace_expiry/) { Class.new(ActionMailer::Base) { pace_expiry time } }
+    end
   end
 
   def test_rejects_bad_configuration

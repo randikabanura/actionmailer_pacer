@@ -38,7 +38,7 @@ class StoppedClock
       now = @clock.now
       source.sub("redis.call('TIME')", "{#{now / 1_000_000}, #{now % 1_000_000}}")
             # Keys expire in real time, so keep them for a day longer.
-            .gsub(/(redis\.call\('PEXPIRE', [\w.]+, )/, '\1 86400000 + ')
+            .gsub(/(redis\.call\('PEXPIRE', [\w.]+, |'PX', )/, '\1 86400000 + ')
     end
   end
 end

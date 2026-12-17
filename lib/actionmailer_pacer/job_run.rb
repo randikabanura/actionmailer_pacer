@@ -44,6 +44,15 @@ module ActionMailerPacer
       !@sent && !@send_anyway && (@job.is_a?(ActionMailer::MailDeliveryJob) || @job.is_a?(mailer_class.delivery_job))
     end
 
+    def job_id = @job.job_id
+
+    # The seconds since the job was meant to start for the first time, or nil if it
+    # never was in a queue.
+    def age
+      due_at = @job.actionmailer_pacer_due_at
+      [Time.now.to_f - due_at, 0.0].max if due_at
+    end
+
     # Leaves the job at once. Uses throw because no rescue in the mailer or the
     # job can stop it. Returns only if the email is sent from another fiber or
     # thread than the job runs in, which throw cannot leave.
@@ -54,6 +63,22 @@ module ActionMailerPacer
     end
 
     module ActiveJob
+      DUE_AT = "actionmailer_pacer_due_at"
+
+      # Active Job's own times start again each time a job goes back in the queue.
+      def actionmailer_pacer_due_at # :nodoc:
+        @actionmailer_pacer_due_at ||= (scheduled_at || enqueued_at)&.to_f
+      end
+
+      def serialize
+        @actionmailer_pacer_due_at ? super.merge(DUE_AT => @actionmailer_pacer_due_at) : super
+      end
+
+      def deserialize(job_data)
+        super
+        @actionmailer_pacer_due_at = job_data[DUE_AT]
+      end
+
       def perform_now
         result = postponement = nil
         JobRun.track(job: self) { |run| postponement = catch(run) { result = super(); nil } }

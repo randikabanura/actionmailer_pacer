@@ -57,11 +57,9 @@ class BackendsTest < PacerTest
     when "sidekiq"
       skip "Sidekiq needs Redis 7" if TestStores.redis_version < Gem::Version.new("7")
     when "good_job"
-      skip "GoodJob needs PostgreSQL" unless postgresql?
+      skip "GoodJob needs PostgreSQL" unless TestStores.postgresql?
     end
   end
-
-  def postgresql? = TestStores.database_url.start_with?("postgres")
 
   # Returns the time and address of each email, in the order they arrived.
   def run_backend(name, emails:, reschedule: false)

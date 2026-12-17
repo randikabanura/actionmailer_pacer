@@ -2,7 +2,7 @@
 
 module ActionMailerPacer
   # Books room for one email. Then lets it go, waits, puts the job back in the
-  # queue or raises.
+  # queue, drops the email or raises.
   class Pacer # :nodoc:
     # False for the placeholder Action Mailer uses when a mailer method never
     # calls +mail+, and when deliveries are turned off.
@@ -18,20 +18,27 @@ module ActionMailerPacer
       @run = JobRun.current
     end
 
+    # Returns :expired when the email must not be sent.
     def call
       return unless paced?
       return book(max_wait: nil) if @run ? @run.send_anyway? : config.outside_jobs == :count
-      return refuse(EmailTooLarge.new(@pacing.name, cost, too_small), nil) if too_small
 
       postponable = @run&.can_postpone?(@mailer.class)
-      booking = book(max_wait: @pacing.max_wait, line: (@priority if postponable))
+      time_left = remaining_time if postponable
+      return expire(nil) if time_left&.negative?
+      return refuse(EmailTooLarge.new(@pacing.name, cost, too_small), nil) if too_small
+
+      booking = book(max_wait: [@pacing.max_wait, time_left].compact.min, line: (@priority if postponable),
+                     longest_place: time_left)
       if booking.nil?
         nil # The store failed, and the email goes anyway.
       elsif booking.booked?
         wait(booking.wait) if booking.wait.positive?
+      elsif time_left && booking.wait > time_left
+        expire(booking.wait)
       else
         error = LimitReached.new(@pacing.name, booking.wait)
-        postpone(booking, error) if postponable
+        postpone(booking, error, time_left) if postponable
         refuse(error, booking.wait)
       end
     end
@@ -57,11 +64,28 @@ module ActionMailerPacer
     # A spaced limit lets any email through and makes the next one wait longer.
     def too_small = limits.find { |limit| limit.counted? && cost > limit.count }
 
-    def postpone(booking, error)
+    # The seconds in which this email must go out, or nil if it never expires.
+    def remaining_time
+      expiry = @mailer.class._pacing_expiry
+      expiry - @run.age if expiry && @run.age
+    end
+
+    def expire(wait)
+      age = @run.age
+      ActionMailerPacer.instrument(:expired, payload(age: age, wait: wait, job_id: @run.job_id))
+      @mailer.logger&.warn("[actionmailer_pacer] Dropped an email of #{@mailer.class.name} after #{age.round} seconds, " \
+                           "it could not go out within #{@mailer.class._pacing_expiry.round}")
+      :expired
+    end
+
+    def postpone(booking, error, time_left)
       place = booking.place
       # A counted limit frees a whole block at once. With no spaced limit to keep
       # the jobs apart, spread them over the next block.
       place += rand * limits.map(&:block_us).max / 1_000_000.0 if limits.all?(&:counted?)
+      # The others in line may not all come back, so an email that would be too late
+      # still gets its chances. It comes back at a random time, to keep them apart.
+      place = booking.wait + (rand * (time_left - booking.wait)) if time_left && place > time_left
 
       @run.postpone(JobRun::Postponement.new(place: place, error: error, send_anyway: send_anyway?,
                                              payload: payload(wait: booking.wait)))
@@ -89,12 +113,12 @@ module ActionMailerPacer
     end
 
     # Returns nil when the store fails and the email should go anyway.
-    def book(max_wait:, line: nil)
+    def book(max_wait:, line: nil, longest_place: nil)
       # A wrong setting is not a store failure, so find it before the rescue.
       store = config.store
       limits = self.limits
       begin
-        store.book(@pacing.name, limits, cost: cost, max_wait: max_wait, line: line)
+        store.book(@pacing.name, limits, cost: cost, max_wait: max_wait, line: line, longest_place: longest_place)
       rescue StandardError => e
         sent = config.on_store_error == :send
         ActionMailerPacer.instrument(:store_error, payload(error: e, sent: sent))

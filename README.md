@@ -4,13 +4,14 @@ Keeps Action Mailer under your email provider's sending limit. All processes of 
 
 It works with any Action Mailer delivery method, and with any Active Job backend that can schedule jobs. It is tested with Sidekiq, Solid Queue, GoodJob, Delayed Job, Resque (with resque-scheduler) and Rails' own `:async`. The shared count lives in Redis or in your SQL database.
 
-This gem is not an official part of Rails. It is at an early stage, and its interface can change until version 1.0.
+This gem is not an official part of Rails.
 
 ## What it does
 
 - Any number of limits at once, such as 12 emails per second and 50,000 per day.
 - Short waits inside the job. For long waits, the job goes back in the queue.
 - Room that only urgent mail can use.
+- An expiry for emails that are useless when late, such as login codes.
 - Events and numbers for monitoring.
 
 The design and its reasons are in [docs/spec.md](docs/spec.md).
@@ -36,11 +37,13 @@ ActionMailerPacer.configure do |config|
 end
 ```
 
+Redis Cluster works too, with the `redis-clustering` or `redis-cluster-client` gem.
+
 Use a Redis that does not evict keys. Keep the timeout short, because each email waits for it while Redis is down.
 
 ### Database
 
-PostgreSQL, MySQL or SQLite. Give the name of a database in `database.yml`, such as `:primary`, or `:queue` in an app with Solid Queue:
+PostgreSQL, MySQL, MariaDB or SQLite. Give the name of a database in `database.yml`, such as `:primary`, or `:queue` in an app with Solid Queue:
 
 ```ruby
 # config/initializers/actionmailer_pacer.rb
@@ -59,7 +62,9 @@ bin/rails db:migrate
 
 Leave out `--database` for the primary database.
 
-The gem opens its own connections to this database, up to one per thread that sends email. With SQLite, use a separate database file rather than the app's main one. SQLite allows one writer at a time, so an email sent inside an open transaction on the same file could not be counted. If you run Solid Queue on SQLite, use Rails 8 or later: with older versions, Solid Queue's own queries can fail with "database is locked".
+The gem opens its own connections to this database, up to one per thread that sends email. If another process hangs while it has the gem's lock, other emails wait for at most about 5 seconds. PostgreSQL then takes the lock away from that process. With the other databases, the email follows `on_store_error`, described below. Set a `connect_timeout` in `database.yml`, so that a server that does not answer does not hold up email for long.
+
+With SQLite, use a separate database file rather than the app's main one. SQLite allows one writer at a time, so an email sent inside an open transaction on the same file could not be counted. If you run Solid Queue on SQLite, use Rails 8 or later: with older versions, Solid Queue's own queries can fail with "database is locked".
 
 ## Use
 
@@ -72,7 +77,7 @@ class ApplicationMailer < ActionMailer::Base
 end
 ```
 
-An email goes when every limit has room. Mailers that use the same name share the limits, so give them the same list.
+An email goes when every limit has room. Mailers that use the same name share the limits, so give them the same list. The gem raises `ActionMailerPacer::ConfigurationError` when the lists differ, or when one mailer calls `pace_deliveries` twice. A mailer can replace the limits it inherits by using another name.
 
 There are two kinds of limit:
 
@@ -127,11 +132,29 @@ class PasswordMailer < ApplicationMailer
 end
 ```
 
+### Emails that expire
+
+A login code that arrives an hour late is of no use. With `pace_expiry`, the gem drops an email that cannot go out in time:
+
+```ruby
+class LoginCodeMailer < ApplicationMailer
+  pace_priority :high
+  pace_expiry 10.minutes
+end
+```
+
+- The time starts when you call `deliver_later`, or at the time you scheduled the email for. All time in the queue counts, also time that has nothing to do with the limits.
+- The gem drops the email as soon as it knows that there will be no room in time. Otherwise it keeps trying until the time is over.
+- The job then ends without an error. The gem writes a log line and publishes the `expired` event, so subscribe to it if you need to know.
+- It only works for mailers with `pace_deliveries`, and only for `deliver_later`. With `deliver_now`, the gem does not know when the email was meant to go.
+- Mailers that inherit from this one have the same expiry. `pace_expiry nil` turns it off.
+
 ## When there is no room
 
 1. **Short wait**, up to `max_wait`: the job waits, then sends.
 2. **Long wait:** a `deliver_later` job goes back in the queue for the time when there should be room. Each job gets its own time, so they do not all come back at once. This uses up none of the job's retry attempts.
-3. **The job cannot go back in the queue:** the gem follows `on_limit`, described below. This happens when running the job again would repeat something: your own job that calls `deliver_now`, or a mailer method that has already sent an email. It also happens when the queue cannot schedule jobs, as with the `:inline` adapter.
+3. **Too long for an email that expires:** the email is dropped, see above.
+4. **The job cannot go back in the queue:** the gem follows `on_limit`, described below. This happens when running the job again would repeat something: your own job that calls `deliver_now`, or a mailer method that has already sent an email. It also happens when the queue cannot schedule jobs, as with the `:inline` adapter.
 
 A job that goes back in the queue runs its mailer method again later. If that method does more than build the email, such as updating a record, that happens again too.
 
@@ -173,9 +196,10 @@ The gem also publishes `ActiveSupport::Notifications` events:
 | `wait.actionmailer_pacer` | A job waited for its turn | `wait` |
 | `reschedule.actionmailer_pacer` | A job went back in the queue | `wait`, `job_id` |
 | `limit_reached.actionmailer_pacer` | There was no room and the job could not go back in the queue | `wait` (`nil` if the email can never fit), `sent` |
+| `expired.actionmailer_pacer` | An email was dropped because of `pace_expiry` | `age`, `wait` (`nil` if it was already too late), `job_id` |
 | `store_error.actionmailer_pacer` | Redis or the database failed | `error`, `sent` |
 
-Every payload has `limit`, `mailer` and `priority`. `wait` is in seconds, and `sent` says whether the email went out anyway.
+Every payload has `limit`, `mailer` and `priority`. `wait` and `age` are in seconds, and `sent` says whether the email went out anyway.
 
 ```ruby
 ActiveSupport::Notifications.subscribe("reschedule.actionmailer_pacer") do |event|
@@ -203,4 +227,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECUR
 
 ## License
 
-[MIT](LICENSE)
+The gem is available as open source under the terms of the [MIT License](LICENSE).

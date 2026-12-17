@@ -77,7 +77,7 @@ class StoreAgreementTest < PacerTest
       now += step_length
       cost = @random.rand(1..4)
       max_wait = yield
-      redis, database = book(now, cost, max_wait)
+      redis, database = book(now, cost, max_wait, longest_place: [nil, @random.rand(60.0), 10_000].sample(random: @random))
       assert_equal redis, database
       sent << [now + (redis.wait * 1_000_000).round, cost] if redis.booked?
     end
@@ -89,9 +89,10 @@ class StoreAgreementTest < PacerTest
     @random.rand < 0.02 ? @random.rand(10_000_000_000) : @random.rand(700_000)
   end
 
-  def book(now, cost, max_wait, limits = LIMITS)
+  def book(now, cost, max_wait, limits = LIMITS, longest_place: nil)
     clock.now = now
-    @stores.map { |store| store.book("ses", limits, cost: cost, max_wait: max_wait, line: :normal) }
+    options = { cost: cost, max_wait: max_wait, line: :normal, longest_place: longest_place }
+    @stores.map { |store| store.book("ses", limits, **options) }
            .tap { assert_equal(*@stores.map { |store| store.used("ses", limits) }) }
   end
 end

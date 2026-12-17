@@ -1,6 +1,6 @@
 # actionmailer_pacer: gem specification
 
-Status: build steps 1 to 5 are done, 0.1.0 is not released yet. First draft 2026-12-17, revised the same day after checking it against the Rails 7.1 and 8.1 source. Section 10 lists what the revision changed.
+Status: 0.1.0 was released on 2026-12-17. Section 11 lists what 1.0.0 adds. First draft 2026-12-17, revised the same day after checking it against the Rails 7.1 and 8.1 source. Section 10 lists what the revision changed.
 
 `actionmailer_pacer` keeps an Action Mailer app under its email provider's sending limits. You give it one or more limits, such as 14 per second and 50,000 per day, and every process in the app shares them through Redis or the app's database.
 
@@ -15,7 +15,7 @@ Retrying refused emails works, but they arrive late, fill the error log, and can
 **In the first version**
 
 - Any number of limits at the same time, each with a count and a time frame.
-- Limits shared by all processes and machines through Redis or a SQL database (PostgreSQL, MySQL or SQLite).
+- Limits shared by all processes and machines through Redis or a SQL database (PostgreSQL, MySQL, MariaDB or SQLite).
 - Short waits inside the job, and rescheduling for long waits.
 - Works with any Action Mailer delivery method (SMTP or API) and any Active Job backend that supports scheduled jobs.
 
@@ -57,6 +57,7 @@ end
 
 class PasswordMailer < ApplicationMailer
   pace_priority :high
+  pace_expiry 10.minutes
 end
 ```
 
@@ -90,6 +91,8 @@ end
   - `:send` always sends anyway and counts the email.
 - **R11.** Give each rescheduled job its own place in line, so they do not all start at the same time. The store works out the place, see issue 13.
 
+- **R22.** With `pace_expiry`, drop an email from `deliver_later` that cannot go out in time, and publish an event. The time starts when the email was first meant to go and includes all time in the queue. See issue 14.
+
 ### Where the email is sent from
 
 - **R12.** Outside a background job, for example in a web request, count the email but never wait. Make this configurable. Native Sidekiq jobs, which do not go through Active Job, count as background jobs: they can wait but not be rescheduled.
@@ -98,11 +101,11 @@ end
 ### Failures
 
 - **R14.** If the store is unreachable, send without waiting and report the error. Allow `on_store_error: :raise`.
-- **R15.** Reject bad settings when the app starts: a zero or negative count, a missing time frame, a reserve as large as the limit, or a reserve on a spaced limit, or two limits with the same mode and time frame. Setting both `redis` and `database` is also an error.
+- **R15.** Reject bad settings when the app starts: a zero or negative count, a missing time frame, a reserve as large as the limit, or a reserve on a spaced limit, or two limits with the same mode and time frame. Setting both `redis` and `database` is also an error. So are two mailers that use one name with different limits, and two `pace_deliveries` in one mailer. Limits from a lambda are not compared, because they can change at any time.
 
 ### Visibility
 
-- **R16.** Publish `ActiveSupport::Notifications` events: `wait`, `reschedule`, `limit_reached` and `store_error`, each followed by `.actionmailer_pacer`.
+- **R16.** Publish `ActiveSupport::Notifications` events: `wait`, `reschedule`, `limit_reached`, `expired` and `store_error`, each followed by `.actionmailer_pacer`.
 - **R17.** `ActionMailerPacer.usage(:ses)` returns what is used and what is left for each limit. It takes the limits from the mailer that last declared the name, so a mailer that uses it must be loaded. For a spaced limit, "used" is how many emails are booked ahead.
 - **R18.** Never put email addresses or subjects in the store, events or logs.
 
@@ -110,8 +113,8 @@ end
 
 - **R19.** Ruby 3.2 and later, Rails 7.1 and later. Rails 7.1 added the `before_deliver` callback the gem depends on.
 - **R20.** Two stores with the same behavior. The app picks one:
-  - **Redis** 5 and later, with `redis` or `redis-client`.
-  - **Database:** PostgreSQL, MySQL or SQLite through Active Record. An install generator adds the table.
+  - **Redis** 5 and later, with `redis` or `redis-client`, and Redis Cluster.
+  - **Database:** PostgreSQL, MySQL, MariaDB or SQLite through Active Record. An install generator adds the table.
 - **R21.** Work with Sidekiq (through Active Job and as native jobs) and Solid Queue, and test against both. Also test against GoodJob, Delayed Job, Resque with resque-scheduler, and Rails' `:async`. Depend on none of them. The store and the job backend are independent choices.
 
 ## 5. Issues to address
@@ -205,6 +208,8 @@ Two more findings from the first CI run:
 - **MySQL, stale counts:** by default, a transaction keeps seeing the data as it was at its first read. In the first booking of a process, Rails reads the table's structure before the gem has the lock, so the counts could be from before other bookings: 113 emails went out where the limit was 100. The gem's transactions therefore use `READ COMMITTED`.
 - **SQLite before Rails 8:** a thread that waits for the lock stops all other threads, also the one that has the lock. The gem sets its own wait on its connections, which lets them run. Solid Queue has the same problem on its own connections, so its tests with SQLite need Rails 8.
 
+A process can also hang while it has the lock, for example when its machine is paused. In a test on PostgreSQL, the other senders waited for as long as it hung. So the gem waits at most 5 seconds for the lock, and then R14 applies. PostgreSQL also ends a transaction of the gem that does nothing for 4 seconds. This frees the lock just before the others give up, so their emails are still paced. On SQLite, the app's own timeout applies, twice because of the second try.
+
 ### Issue 13: how to hand out places in line
 
 When a daily limit is used up, thousands of jobs are refused within minutes. If all are told the same time, they all come back at once, most are refused again, and this repeats.
@@ -215,6 +220,16 @@ When a daily limit is used up, thousands of jobs are refused within minutes. If 
 - **High-priority mail has its own line.** Otherwise an urgent email that finds even the reserve used up would be planned behind every postponed newsletter.
 - **A place is at most one time frame away**, the longest one, when there is a counted limit. Jobs further back return then and get a new place. This also limits the delay after queued jobs are deleted, because the plan still holds their places for a while.
 - **Emails can be overtaken.** New emails can take room before a returning job does. That job then gets a new place.
+
+### Issue 14: when to drop an email that expires
+
+Active Job sets a job's times again whenever the job goes back in the queue, so its age would start from zero each time.
+
+**Answer:** keep the first time in the job's own data, only for mailers with an expiry.
+
+Dropping an email is final, so the gem only does it when it is certain. Booked room never comes back, so an email is dropped at once when the wait is longer than the time it has left. The place in line is not certain, because the plan can contain jobs that were deleted. So when only the place is too late, the job does not join the line, and comes back at a random time before it expires. Each time there is less time left, so this ends after a few tries.
+
+A dropped email does not count as sent (R9), and the job ends without an error, because a retry could not help.
 
 ## 6. Build plan
 
@@ -279,7 +294,7 @@ Decided on 2026-12-17: the gem will be public.
 - **License:** MIT, as in the LICENSE file.
 - **Any provider.** Use SES only as an example in the README. No provider's address or limits belong in the code.
 - **Repository files:** README, LICENSE, CHANGELOG, CONTRIBUTING, and SECURITY with a private way to report problems.
-- **Versions:** follow semantic versioning. Stay on 0.x until the interface has been used in a real app, and say so in the README.
+- **Versions:** follow semantic versioning. From 1.0.0, a change that breaks apps needs a new major version.
 - **Releases:** require two-factor login on RubyGems (`rubygems_mfa_required`) and publish from CI with trusted publishing, so no API key is stored.
 - **Two owners.** Add a second RubyGems owner, so releases don't depend on one person.
 - **Claim the name** with a first working version, not an empty placeholder.
@@ -299,3 +314,12 @@ Decided on 2026-12-17: the gem will be public.
 | Build plan | `on_limit` moves to step 1 |
 | R14, R20, R21, issue 12 | A database store next to Redis, and tests with real workers of six job backends; `on_redis_error` becomes `on_store_error` |
 | Dependencies | No Redis client dependency; the app passes one in |
+
+## 11. What 1.0.0 adds
+
+| Where | Change |
+|---|---|
+| R22, issue 14 | `pace_expiry` drops emails that cannot go out in time |
+| R15 | Conflicting or repeated `pace_deliveries` raise an error |
+| Issue 12 | A limit on how long one process can keep the database lock |
+| R20 | Tests with Redis Cluster, MariaDB and `mysql2` |

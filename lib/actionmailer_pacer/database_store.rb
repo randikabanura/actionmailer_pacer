@@ -32,6 +32,14 @@ module ActionMailerPacer
                   "CAST(substr(strftime('%f', 'now'), 4) AS INTEGER) * 1000"
     }.freeze
 
+    # How long to wait for the lock. A booking takes milliseconds, so a longer wait
+    # means that the process with the lock hangs. PostgreSQL would wait forever. It
+    # can also take the lock away from that process, just before the others give up.
+    LOCK_TIMEOUTS = {
+      /postg/ => "SET LOCAL lock_timeout = 5000; SET LOCAL idle_in_transaction_session_timeout = 4000",
+      /mysql|trilogy/ => "SET SESSION innodb_lock_wait_timeout = 5"
+    }.freeze
+
     # One limit's rows: what is booked, and the line of refused jobs.
     Tally = Struct.new(:limit, :name, :line) do
       def key = "#{limit.key}:#{name}"
@@ -125,14 +133,18 @@ module ActionMailerPacer
                                 "for #{environment}"
     end
 
-    # A refused email joins the +line+, +:normal+ or +:high+, if there is one.
-    def book(name, limits, cost:, max_wait:, line: nil)
+    # A refused email joins the +line+, +:normal+ or +:high+, if there is one. Not
+    # when its place would be later than +longest_place+.
+    def book(name, limits, cost:, max_wait:, line: nil, longest_place: nil)
       tallies = tallies(name, limits, line)
       max_wait_us = max_wait && (max_wait * 1_000_000).round
+      longest_place_us = longest_place && (longest_place * 1_000_000).round
 
       with_connection do |connection|
         retry_once_when_locked do
-          with_lock(connection, lock_key(name)) { |now| book_or_refuse(tallies, now, cost, max_wait_us) }
+          with_lock(connection, lock_key(name)) do |now|
+            book_or_refuse(tallies, now, cost, max_wait_us, longest_place_us)
+          end
         end
       end
     end
@@ -173,19 +185,22 @@ module ActionMailerPacer
     # Its key sorts before all others, so no row is ever added in the gap before it.
     def lock_key(name) = mysql? ? "all:lock" : "lock:#{name}"
 
-    # By default, a MySQL transaction keeps seeing the data as it was at its first
-    # read. Rails can read the table's structure before we have the lock, and the
-    # counts would then be from before the other senders' bookings. A transaction
-    # that is already open, as in an app's tests, keeps its own level.
-    def isolation(connection) = (:read_committed if mysql? && !connection.transaction_open?)
+    # By default in MySQL, and by choice in PostgreSQL, a transaction keeps seeing
+    # the data as it was at its first read. Rails can read the table's structure
+    # before we have the lock, and the counts would then be from before the other
+    # senders' bookings. SQLite has only one level.
+    def isolation = (:read_committed unless adapter.include?("sqlite"))
 
     def mysql? = adapter.match?(/mysql|trilogy/)
 
     # Yields the time after getting the lock.
     def with_lock(connection, key, create: true, &block)
       lock_row = Counter.where(limit_key: key, block: 0)
+      # A transaction that is already open, as in an app's tests, keeps its settings.
+      ours = !connection.transaction_open?
 
-      result = Counter.transaction(isolation: isolation(connection)) do
+      result = Counter.transaction(isolation: (isolation if ours)) do
+        connection.execute(lock_timeout) if ours && lock_timeout
         # Starting with a write takes the lock in every database. SQLite has no
         # SELECT FOR UPDATE, and fails when a transaction turns from read to write.
         next if lock_row.update_all("value = value").zero?
@@ -199,7 +214,7 @@ module ActionMailerPacer
       with_lock(connection, key, create: false, &block)
     end
 
-    def book_or_refuse(tallies, now, cost, max_wait_us)
+    def book_or_refuse(tallies, now, cost, max_wait_us, longest_place_us)
       load_rows(tallies, now)
       send_at = tallies.map { |tally| tally.room_at(cost) }.max
       wait = send_at - now
@@ -208,16 +223,17 @@ module ActionMailerPacer
         tallies.each { |tally| tally.book(cost, max_wait_us ? send_at : now) }
         Booking.from_us(booked: true, wait: wait)
       else
-        place = join(tallies, cost, send_at) - now if tallies.first.line
+        place = join(tallies, cost, now, send_at, longest_place_us) - now if tallies.first.line
         Booking.from_us(booked: false, wait: wait, place: place)
       end
     end
 
     # Returns the time at which the job should come back.
-    def join(tallies, cost, send_at)
+    def join(tallies, cost, now, send_at, longest_place_us)
       place = [send_at, *tallies.map { |tally| tally.place(cost) }].max
       furthest = [send_at, tallies.filter_map(&:furthest_place).max || place].max
       return furthest if place > furthest
+      return place if longest_place_us && place - now > longest_place_us
 
       tallies.each { |tally| tally.join_line(cost, place) }
       place
@@ -272,6 +288,8 @@ module ActionMailerPacer
     end
 
     def adapter = Record.connection_db_config.adapter
+
+    def lock_timeout = LOCK_TIMEOUTS.find { |pattern, _| pattern.match?(adapter) }&.last
 
     def clock
       @clock ||= CLOCKS.find { |pattern, _| pattern.match?(adapter) }&.last ||

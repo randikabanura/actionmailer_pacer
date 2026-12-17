@@ -5,9 +5,9 @@ require "test_helper"
 module StoreHelpers
   TEN_PER_SECOND = ActionMailerPacer::Limit.parse({ count: 10, per: 1 })
 
-  def book(*limits, cost: 1, max_wait: 5, name: "ses", line: nil)
+  def book(*limits, cost: 1, max_wait: 5, name: "ses", **options)
     limits = [TEN_PER_SECOND] if limits.empty?
-    ActionMailerPacer.config.store.book(name, limits, cost: cost, max_wait: max_wait, line: line)
+    ActionMailerPacer.config.store.book(name, limits, cost: cost, max_wait: max_wait, **options)
   end
 
   def place(*limits, line: :normal, **options) = book(*limits, max_wait: 0, line: line, **options).place
@@ -234,6 +234,18 @@ module StoreTests
     assert_in_delta 7, place
   end
 
+  def test_a_place_that_is_too_late_is_not_taken
+    daily = counted(3, 1.day)
+    { "spaced" => [TEN_PER_SECOND], "counted" => [daily], "both" => [TEN_PER_SECOND, daily] }.each do |name, limits|
+      book(*limits, name: name, cost: 20, max_wait: nil)
+      first = place(*limits, name: name, longest_place: 1)
+      assert_operator first, :>=, 2
+      assert_equal first, place(*limits, name: name, longest_place: 1)
+      assert_equal first, place(*limits, name: name, longest_place: 100_000)
+      assert_operator place(TEN_PER_SECOND, *limits.drop(1), name: name), :>, first unless name == "counted"
+    end
+  end
+
   # Usage
 
   def test_usage_of_a_counted_limit
@@ -402,6 +414,46 @@ class DatabaseStoreRealClockTest < PacerTest
   def with_lock(&block)
     store = ActionMailerPacer.config.store
     store.send(:with_connection) { |connection| store.send(:with_lock, connection, store.send(:lock_key, "ses"), &block) }
+  end
+
+  # A process that hangs while it has the lock must not stop all email.
+  def test_a_process_that_hangs_with_the_lock_does_not_hold_up_the_others
+    book # Creates the row for the lock.
+    has_lock, done = Queue.new, Queue.new
+    holder = Thread.new do
+      with_lock { |now| has_lock << true; done.pop; now }
+    rescue ActiveRecord::StatementInvalid => e
+      e
+    end
+    has_lock.pop
+
+    result = nil
+    time = elapsed { result = book(max_wait: nil) rescue $! }
+    done << true
+    if TestStores.postgresql? # Takes the lock away from the other process.
+      assert_predicate result, :booked?
+      assert_kind_of ActiveRecord::StatementInvalid, holder.value
+    else
+      assert_kind_of TestStores.sqlite? ? ActiveRecord::StatementInvalid : ActiveRecord::LockWaitTimeout, result
+    end
+    # SQLite's own timeout is also 5 seconds here, and the gem tries twice.
+    assert_operator time, :<, TestStores.sqlite? ? 15 : 8
+  ensure
+    done << true
+    holder.join
+  end
+
+  def test_counts_correctly_in_a_database_with_a_higher_isolation_level
+    skip "only for PostgreSQL" unless TestStores.postgresql?
+
+    book
+    level = "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL"
+    ActionMailerPacer.config.store.send(:with_connection) do |connection|
+      connection.execute("#{level} REPEATABLE READ")
+      with_lock { |now| assert_equal "read committed", connection.select_value("SHOW transaction_isolation"); now }
+    ensure
+      connection.execute("#{level} READ COMMITTED")
+    end
   end
 
   # Rails does this in the first booking of a process, to learn about the table.

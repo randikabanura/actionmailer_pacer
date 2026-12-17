@@ -4,7 +4,7 @@ require "test_helper"
 
 class SmtpMailer < ActionMailer::Base
   default from: "from@example.com"
-  pace_deliveries :ses, limits: [{ count: 80, per: 1.second }], max_wait: 60
+  pace_deliveries :smtp, limits: [{ count: 80, per: 1.second }], max_wait: 60
   def hello(to) = mail(to: to, subject: "Hi", body: "Hello")
 end
 
