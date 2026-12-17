@@ -201,7 +201,8 @@ If the database reports a deadlock or a busy file, try once more. Nothing was bo
 
 Two more findings from the first CI run:
 
-- **MySQL:** a query also locks rows and gaps next to the ones it needs, which can belong to another name. Two senders with different names then deadlocked while adding and deleting blocks. So on MySQL all names share one lock row, which every sender takes first. Bookings for different names wait for each other there, but only for the few queries of a booking.
+- **MySQL, deadlocks:** a query can also lock rows and gaps next to the ones it needs, for example next to a row that was just deleted. So on MySQL all names share one lock row, which every sender takes first. Its key sorts before all others, so no row is ever added in the gap before it. Bookings for different names wait for each other there, but only for the few queries of a booking.
+- **MySQL, stale counts:** by default, a transaction keeps seeing the data as it was at its first read. In the first booking of a process, Rails reads the table's structure before the gem has the lock, so the counts could be from before other bookings: 113 emails went out where the limit was 100. The gem's transactions therefore use `READ COMMITTED`.
 - **SQLite before Rails 8:** a thread that waits for the lock stops all other threads, also the one that has the lock. The gem sets its own wait on its connections, which lets them run. Solid Queue has the same problem on its own connections, so its tests with SQLite need Rails 8.
 
 ### Issue 13: how to hand out places in line

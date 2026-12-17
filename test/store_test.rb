@@ -401,7 +401,29 @@ class DatabaseStoreRealClockTest < PacerTest
 
   def with_lock(&block)
     store = ActionMailerPacer.config.store
-    store.send(:with_connection) { store.send(:with_lock, store.send(:lock_key, "ses"), &block) }
+    store.send(:with_connection) { |connection| store.send(:with_lock, connection, store.send(:lock_key, "ses"), &block) }
+  end
+
+  # Rails does this in the first booking of a process, to learn about the table.
+  def test_sees_all_bookings_when_something_is_read_before_the_lock
+    skip "SQLite cannot read before it takes the lock" if TestStores.sqlite?
+
+    counter = ActionMailerPacer::DatabaseStore::Counter
+    counter.define_singleton_method(:transaction) do |**options, &block|
+      super(**options) { count && block.call }
+    end
+    daily = counted(25, 1.day)
+    booked = Array.new(8) { Thread.new { Array.new(5) { book(daily).booked? } } }.flat_map(&:value)
+    assert_equal 25, booked.count(true)
+    assert_equal [25], used(daily)
+  ensure
+    counter&.singleton_class&.send(:remove_method, :transaction)
+  end
+
+  def test_works_inside_a_transaction_that_is_already_open
+    book
+    record = ActionMailerPacer::DatabaseStore::Record
+    record.transaction { assert book(max_wait: nil).booked? }
   end
 
   def test_an_open_transaction_does_not_hold_up_other_senders
