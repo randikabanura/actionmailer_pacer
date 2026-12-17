@@ -5,6 +5,7 @@ All notable changes to this gem are listed here. It follows [semantic versioning
 ## 1.0.0 (not released yet)
 
 - Add `pace_expiry`, which drops an email that cannot go out in time, such as a login code, and publishes the `expired` event.
+- Add `throttled_by`, which pauses a limit in all processes when the provider says "too fast", puts the email back in the queue and publishes the `throttled` event. Not set by default.
 - **Can break your app:** raise an error when two mailers use the same name with different limits. Before, each kept to its own numbers while adding to the count of the other.
 - **Can break your app:** raise an error when one mailer calls `pace_deliveries` twice. Before, only the last call counted.
 - Wait at most about 5 seconds for a process that hangs while it has the database lock. With PostgreSQL, one such process could hold up all email.

@@ -11,6 +11,7 @@ This gem is not an official part of Rails.
 - Any number of limits at once, such as 12 emails per second and 50,000 per day.
 - Short waits inside the job. For long waits, the job goes back in the queue.
 - Room that only urgent mail can use.
+- A pause for all processes when the provider still says "too fast", if you turn it on.
 - An expiry for emails that are useless when late, such as login codes.
 - Events and numbers for monitoring.
 
@@ -102,6 +103,7 @@ A limit that changes from one kind to the other starts a new count, so do not sw
 | `count_by` | `:recipient` (default) counts every to, cc and bcc address. `:message` counts emails. |
 | `if` | A method name or lambda. Emails are only paced when it is true. |
 | `max_wait` | Overrides the setting below. |
+| `throttled_by` | Overrides the setting below, for apps with several providers. |
 | `on_limit` | Overrides the setting below. |
 
 ### Urgent mail
@@ -149,6 +151,51 @@ end
 - It only works for mailers with `pace_deliveries`, and only for `deliver_later`. With `deliver_now`, the gem does not know when the email was meant to go.
 - Mailers that inherit from this one have the same expiry. `pace_expiry nil` turns it off.
 
+### When the provider still says "too fast"
+
+This can happen when another app uses the same account, for example. By default, the gem does nothing then: the error is raised, and your job's normal retries deal with it.
+
+To let the gem handle it, set `throttled_by` to a lambda that recognizes the error and returns how long to pause. For Amazon SES over SMTP:
+
+```ruby
+ActionMailerPacer.configure do |config|
+  config.throttled_by = lambda do |error|
+    case error.message
+    when /Maximum sending rate exceeded/ then 5.seconds
+    when /Daily message quota exceeded/ then 10.minutes
+    end
+  end
+end
+```
+
+When the lambda returns a time:
+
+1. All mail under the same limit name pauses for that long, in every process. High-priority mail too.
+2. The refused email goes back in the queue and uses up none of the job's retry attempts. After the pause, the waiting jobs come back one after another, not all at once.
+3. If the job cannot go back in the queue, the provider's error is raised as usual. See the next section for when that is.
+
+When it returns `nil`, it is another error and nothing changes. These conditions recognize "too fast" for other providers, according to the source or documentation of their gems:
+
+| Provider | Condition |
+|---|---|
+| Amazon SES, API | `error.respond_to?(:code) && %w[TooManyRequestsException Throttling].include?(error.code)` |
+| Postmark | `error.respond_to?(:status_code) && error.status_code.to_i == 429` |
+| Mailgun | `error.respond_to?(:status) && error.status.to_i == 429` |
+| Resend, Mailjet | `error.respond_to?(:code) && error.code.to_i == 429` |
+| SendGrid | `error.message.include?("failed with 429")` |
+
+```ruby
+config.throttled_by = ->(error) { 5.seconds if error.respond_to?(:status_code) && error.status_code.to_i == 429 }
+```
+
+Good to know:
+
+- Match only errors about your whole account. An error about one address, such as a full mailbox, would pause all mail.
+- An email that the provider keeps refusing keeps going back in the queue. Watch the `throttled` event, or use `pace_expiry`.
+- Emails that never wait still go during a pause, such as those sent outside a job. So do emails that already had their turn when the pause began.
+- After the pause, mail goes at the full pace again. If the provider refuses often, lower your limit.
+- Rails hides the error from the gem when `raise_delivery_errors` is off. SendGrid's gem has a setting with the same name, which is off by default.
+
 ## When there is no room
 
 1. **Short wait**, up to `max_wait`: the job waits, then sends.
@@ -166,6 +213,7 @@ A job that goes back in the queue runs its mailer method again later. If that me
 | `spaced_up_to` | `60` | The longest time frame, in seconds, that is spaced when a limit has no `mode`. Longer ones are counted. |
 | `on_limit` | `:auto` | What to do when the wait would be longer and the job cannot go back in the queue. See below. |
 | `on_store_error` | `:send` | When Redis or the database fails, send without pacing and report the error to `Rails.error`. `:raise` raises `ActionMailerPacer::StoreError` instead. |
+| `throttled_by` | none | A lambda that recognizes the provider's "too fast" errors and returns how long to pause. See above. |
 | `outside_jobs` | `:count` | Outside a background job, such as in a web request, count the email but do not wait. `:wait` waits there too. |
 
 `on_limit` can be:
@@ -196,6 +244,7 @@ The gem also publishes `ActiveSupport::Notifications` events:
 | `wait.actionmailer_pacer` | A job waited for its turn | `wait` |
 | `reschedule.actionmailer_pacer` | A job went back in the queue | `wait`, `job_id` |
 | `limit_reached.actionmailer_pacer` | There was no room and the job could not go back in the queue | `wait` (`nil` if the email can never fit), `sent` |
+| `throttled.actionmailer_pacer` | The provider refused an email as too fast, and the limit is paused | `wait`, the length of the pause |
 | `expired.actionmailer_pacer` | An email was dropped because of `pace_expiry` | `age`, `wait` (`nil` if it was already too late), `job_id` |
 | `store_error.actionmailer_pacer` | Redis or the database failed | `error`, `sent` |
 

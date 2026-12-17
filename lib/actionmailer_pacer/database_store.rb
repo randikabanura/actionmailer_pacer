@@ -7,6 +7,7 @@ module ActionMailerPacer
   #
   # [lock:NAME]            locked while booking any limit of that name; MySQL has
   #                        one row, all:lock, for all names
+  # [pause:NAME]           value is the time until which no limit of it has room
   # [spaced:PERIOD:NAME]   value is the time from which the next email may go
   # [counted:PERIOD:NAME]  one row per block, value is the emails sent in it
   # [line:...]             the same two, for what refused jobs plan to send later
@@ -57,7 +58,7 @@ module ActionMailerPacer
     end
 
     class SpacedTally < Tally
-      def load(rows, now)
+      def load(rows, now, _start)
         @now = now
         @free_at = rows.dig(key, 0)
         @line_at = rows.dig(line_key, 0)
@@ -82,15 +83,16 @@ module ActionMailerPacer
     end
 
     class CountedTally < Tally
-      def load(rows, now)
+      def load(rows, now, start)
         @now = now
+        @start = start
         @booked, @old = rows.fetch(key, {}).partition { |block, _| expires_at(block) > now }
         @line, @old_line = rows.fetch(line_key, {}).partition { |block, _| block >= now / limit.block_us }
       end
 
       def room_at(cost) = first_room(@booked, cost)
       def place(cost) = first_room(@booked + @line, cost)
-      def furthest_place = @now + limit.period_us + limit.block_us
+      def furthest_place = @start + limit.period_us + limit.block_us
       def used = @booked.sum(&:last)
 
       def book(cost, send_at) = add(key, @booked, @old, cost, send_at)
@@ -143,7 +145,27 @@ module ActionMailerPacer
       with_connection do |connection|
         retry_once_when_locked do
           with_lock(connection, lock_key(name)) do |now|
-            book_or_refuse(tallies, now, cost, max_wait_us, longest_place_us)
+            book_or_refuse(name, tallies, now, cost, max_wait_us, longest_place_us)
+          end
+        end
+      end
+    end
+
+    # Leaves no room on any limit of this name for a number of seconds. Never
+    # shortens a pause.
+    def pause(name, seconds)
+      with_connection do |connection|
+        retry_once_when_locked do
+          with_lock(connection, lock_key(name)) do |now|
+            row = Counter.where(limit_key: pause_key(name), block: 0)
+            ends_at = now + (seconds * 1_000_000).round
+            current = row.pick(:value)
+            if current.nil?
+              Counter.insert_all([{ limit_key: pause_key(name), value: ends_at }])
+            elsif ends_at > current
+              row.update_all(value: ends_at)
+            end
+            ends_at
           end
         end
       end
@@ -153,7 +175,7 @@ module ActionMailerPacer
     def used(name, limits)
       tallies = tallies(name, limits)
       with_connection do |connection|
-        load_rows(tallies, connection.select_value("SELECT #{clock}").to_i)
+        load_rows(name, tallies, connection.select_value("SELECT #{clock}").to_i)
       end
       tallies.map(&:used)
     end
@@ -185,6 +207,8 @@ module ActionMailerPacer
     # Its key sorts before all others, so no row is ever added in the gap before it.
     def lock_key(name) = mysql? ? "all:lock" : "lock:#{name}"
 
+    def pause_key(name) = "pause:#{name}"
+
     # By default in MySQL, and by choice in PostgreSQL, a transaction keeps seeing
     # the data as it was at its first read. Rails can read the table's structure
     # before we have the lock, and the counts would then be from before the other
@@ -214,9 +238,9 @@ module ActionMailerPacer
       with_lock(connection, key, create: false, &block)
     end
 
-    def book_or_refuse(tallies, now, cost, max_wait_us, longest_place_us)
-      load_rows(tallies, now)
-      send_at = tallies.map { |tally| tally.room_at(cost) }.max
+    def book_or_refuse(name, tallies, now, cost, max_wait_us, longest_place_us)
+      start = load_rows(name, tallies, now)
+      send_at = [start, *tallies.map { |tally| tally.room_at(cost) }].max
       wait = send_at - now
 
       if max_wait_us.nil? || wait <= max_wait_us
@@ -239,14 +263,17 @@ module ActionMailerPacer
       place
     end
 
-    def load_rows(tallies, now)
-      keys = tallies.flat_map { |tally| [tally.key, tally.line_key] }
+    # Returns the time from which there can be room, which is now or after a pause.
+    def load_rows(name, tallies, now)
+      keys = [pause_key(name), *tallies.flat_map { |tally| [tally.key, tally.line_key] }]
       # { limit_key => { block => value } }
       rows = Hash.new { |hash, key| hash[key] = {} }
       Counter.where(limit_key: keys).pluck(:limit_key, :block, :value).each do |key, block, value|
         rows[key][block] = value
       end
-      tallies.each { |tally| tally.load(rows, now) }
+      start = [now, rows.dig(pause_key(name), 0) || 0].max
+      tallies.each { |tally| tally.load(rows, now, start) }
+      start
     end
 
     def with_connection(&block)

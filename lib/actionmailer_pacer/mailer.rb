@@ -26,6 +26,7 @@ module ActionMailerPacer
       # [:count_by] +:recipient+ (default) or +:message+
       # [:max_wait] overrides the configured +max_wait+
       # [:on_limit] overrides the configured +on_limit+
+      # [:throttled_by] overrides the configured +throttled_by+
       # [:if]       a method name or lambda; emails are only paced when it is true
       def pace_deliveries(name, limits:, **options)
         if @paces_deliveries
@@ -59,7 +60,8 @@ module ActionMailerPacer
     private
 
     def pace_delivery
-      return unless Pacer.new(self, self.class._delivery_pacing).call == :expired
+      @_pacer = Pacer.new(self, self.class._delivery_pacing)
+      return unless @_pacer.call == :expired
 
       @_expired_in_pacer = true
       throw :abort
@@ -72,9 +74,13 @@ module ActionMailerPacer
       attempted = true
     rescue Error # One of ours, raised before the email was handed over.
       raise
-    rescue Exception # rubocop:disable Lint/RescueException
+    rescue Exception => e # rubocop:disable Lint/RescueException
       attempted = true
-      raise
+      pause = @_pacer&.pause_after(e)
+      raise unless pause
+
+      attempted = false # The provider did not accept it.
+      raise unless @_pacer.refused(e, pause) == :expired
     ensure
       # When the job is postponed, none of the lines above run.
       JobRun.current&.sent! if attempted && !@_expired_in_pacer && Pacer.delivering?(message)
