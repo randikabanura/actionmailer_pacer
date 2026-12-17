@@ -42,6 +42,16 @@ end
 ActionMailer::Base.add_delivery_method :memory, MemoryDelivery
 ActionMailer::Base.delivery_method = :memory
 
+# The first email loads a lot of code, which takes longer than some tests allow
+# on a slow machine. So send one before they start.
+class WarmUpMailer < ActionMailer::Base
+  def hello = mail(from: "from@example.com", to: "to@example.com", subject: "Hi", body: "Hello")
+end
+ActiveJob::Base.execute(
+  ActionMailer::MailDeliveryJob.new("WarmUpMailer", "hello", "deliver_now", args: []).serialize
+)
+MemoryDelivery.deliveries.clear
+
 module TestStores
   DIR = Dir.mktmpdir
   OWNER = Process.pid

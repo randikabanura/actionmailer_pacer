@@ -126,7 +126,7 @@ module MailerTests
 
   def test_outside_a_job_it_counts_but_never_waits
     fill(20)
-    assert_operator elapsed { PacedMailer.hello.deliver_now }, :<, 0.3
+    assert_operator elapsed { PacedMailer.hello.deliver_now }, :<, 1 # It would have to wait 2 seconds.
     assert_in_delta 2.1, next_wait, 0.3
   end
 
@@ -247,9 +247,9 @@ module MailerTests
   end
 
   def test_the_job_sends_its_email_when_it_comes_back
-    fill(6)
+    fill(10)
     run_job(PacedMailer, :hello)
-    sleep 0.6
+    sleep 1
     ActiveJob::Base.execute(queued.shift.stringify_keys)
     assert_equal 1, MemoryDelivery.deliveries.size
     assert_empty queued

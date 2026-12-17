@@ -31,7 +31,8 @@ require "actionmailer_pacer"
 
 class TestApp < Rails::Application
   config.root = ENV.fetch("APP_ROOT")
-  config.eager_load = false
+  # Resque runs each job in a new process. Without this, each would load Rails again.
+  config.eager_load = BACKEND == "resque"
   config.logger = Logger.new($stderr)
   config.log_level = :warn
   config.active_job.queue_adapter = BACKEND.to_sym
