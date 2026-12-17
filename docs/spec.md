@@ -75,7 +75,7 @@ end
   - **Spaced:** emails are spread evenly. 12 per second means one every 83 ms. Default for time frames up to 1 minute.
   - **Counted:** emails go at any speed until the count is used up. Default for longer time frames.
 
-  `mode: :spaced` or `mode: :counted` overrides the default.
+  `mode: :spaced` or `mode: :counted` overrides the default for one limit. `config.spaced_up_to` moves the 1-minute boundary for all limits.
 - **R5.** Counted limits cover a rolling period, such as the last 24 hours, not a calendar day.
 - **R6.** Use the clock of the Redis or database server, never the clock of the app server.
 
@@ -288,6 +288,7 @@ Decided on 2026-12-17: the gem will be public.
 | Where | Change |
 |---|---|
 | R3 | Skip the placeholder message Rails uses when a mailer method never calls `mail` |
+| R4 | `spaced_up_to` makes the default kind of limit configurable |
 | R10, issue 1 | New default `:auto`; raising after a send causes duplicates on retry |
 | R11 | A place in line for each job instead of random spreading |
 | R12 | Native Sidekiq jobs count as background jobs |

@@ -7,6 +7,7 @@ All notable changes to this gem are listed here. It follows [semantic versioning
 First version.
 
 - Pace emails under one or more shared limits, such as 12 per second and 50,000 per day.
+- Spread emails evenly or let them go in bursts, for each limit with `mode`, or by default with `spaced_up_to`.
 - Keep part of a limit for urgent mail with `reserve` and `pace_priority`.
 - Publish events, and show what is used with `ActionMailerPacer.usage`.
 - Keep the count in Redis, or in PostgreSQL, MySQL or SQLite.

@@ -79,7 +79,15 @@ There are two kinds of limit:
 - **Spaced**, the default up to 1 minute: emails are spread evenly. 12 per second means one every 83 ms.
 - **Counted**, the default above 1 minute: emails go at any speed until the count is used up. This covers a rolling period, such as the last 24 hours, not a calendar day.
 
-Add `mode: :spaced` or `mode: :counted` to a limit to choose yourself. Counted limits are kept in 288 blocks, which is 5 minutes for a day, so room can come back up to one block late.
+To choose yourself, add `mode: :spaced` or `mode: :counted` to a limit. To move the 1-minute boundary for all limits, use `spaced_up_to` in the initializer:
+
+```ruby
+ActionMailerPacer.configure do |config|
+  config.spaced_up_to = 1.hour # 0 makes every limit counted.
+end
+```
+
+A limit that changes from one kind to the other starts a new count, so do not switch a daily limit that is almost used up. Counted limits are kept in 288 blocks, which is 5 minutes for a day, so room can come back up to one block late.
 
 **Set a per-second count about 15% below the real limit.** The gem controls when a send starts, but network delays vary, so emails can reach the provider closer together than they started. Keep your normal retries on as well.
 
@@ -132,6 +140,7 @@ A job that goes back in the queue runs its mailer method again later. If that me
 | Setting | Default | Meaning |
 |---|---|---|
 | `max_wait` | `5` | The longest time, in seconds, that a job waits. |
+| `spaced_up_to` | `60` | The longest time frame, in seconds, that is spaced when a limit has no `mode`. Longer ones are counted. |
 | `on_limit` | `:auto` | What to do when the wait would be longer and the job cannot go back in the queue. See below. |
 | `on_store_error` | `:send` | When Redis or the database fails, send without pacing and report the error to `Rails.error`. `:raise` raises `ActionMailerPacer::StoreError` instead. |
 | `outside_jobs` | `:count` | Outside a background job, such as in a web request, count the email but do not wait. `:wait` waits there too. |

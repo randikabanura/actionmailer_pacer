@@ -43,6 +43,24 @@ class SettingsTest < PacerTest
     assert_equal %i[spaced counted counted spaced], modes
   end
 
+  def test_the_default_mode_can_be_configured
+    modes = lambda do |longest|
+      ActionMailerPacer.config.spaced_up_to = longest
+      [1.second, 1.hour, 1.day].map { |per| ActionMailerPacer::Limit.parse({ count: 1, per: per }).mode }
+    end
+    assert_equal %i[counted counted counted], modes.call(0)
+    assert_equal %i[spaced counted counted], modes.call(1)
+    assert_equal %i[spaced spaced counted], modes.call(1.hour)
+    assert_equal :counted, ActionMailerPacer::Limit.parse({ count: 1, per: 1, mode: :counted }).mode
+  end
+
+  def test_a_mailer_follows_the_configured_default_mode
+    ActionMailerPacer.config.spaced_up_to = 0
+    TestStores.use(:redis)
+    declare(:bursts, limits: [{ count: 10, per: 1.second, reserve: 2 }]) # Only counted limits have a reserve.
+    assert_equal [:counted], ActionMailerPacer.usage(:bursts).map(&:mode)
+  end
+
   def test_rejects_limits_that_would_share_a_count
     refute_allowed(/same/) { declare(limits: [{ count: 1, per: 1.day }, { count: 2, per: 24.hours }]) }
   end
@@ -80,6 +98,8 @@ class SettingsTest < PacerTest
     refute_allowed(/on_store_error/) { ActionMailerPacer.configure { |c| c.on_store_error = :ignore } }
     refute_allowed(/outside_jobs/) { ActionMailerPacer.configure { |c| c.outside_jobs = :ignore } }
     refute_allowed(/max_wait/) { ActionMailerPacer.configure { |c| c.max_wait = nil } }
+    refute_allowed(/spaced_up_to/) { ActionMailerPacer.configure { |c| c.spaced_up_to = -1 } }
+    refute_allowed(/spaced_up_to/) { ActionMailerPacer.configure { |c| c.spaced_up_to = :day } }
     refute_allowed(/both/) do
       ActionMailerPacer.configure do |c|
         c.redis = Object.new

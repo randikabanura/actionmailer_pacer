@@ -15,10 +15,10 @@ module ActionMailerPacer
       raise ConfigurationError, "#{setting} must be one of #{allowed.map(&:inspect).join(", ")}, not #{value.inspect}"
     end
 
-    def max_wait(value)
+    def seconds(setting, value)
       return value.to_f if number?(value) && value >= 0
 
-      raise ConfigurationError, "max_wait must be a number of seconds, 0 or more, not #{value.inspect}"
+      raise ConfigurationError, "#{setting} must be a number of seconds, 0 or more, not #{value.inspect}"
     end
 
     def number?(value)
