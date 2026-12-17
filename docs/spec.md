@@ -112,7 +112,7 @@ end
 - **R20.** Two stores with the same behavior. The app picks one:
   - **Redis** 5 and later, with `redis` or `redis-client`.
   - **Database:** PostgreSQL, MySQL or SQLite through Active Record. An install generator adds the table.
-- **R21.** Work with Sidekiq (through Active Job and as native jobs) and Solid Queue, and test against both. Depend on neither. The store and the job backend are independent choices.
+- **R21.** Work with Sidekiq (through Active Job and as native jobs) and Solid Queue, and test against both. Also test against GoodJob, Delayed Job, Resque with resque-scheduler, and Rails' `:async`. Depend on none of them. The store and the job backend are independent choices.
 
 ## 5. Issues to address
 
@@ -243,7 +243,7 @@ Each step ends with passing tests and something usable.
 - A mailer method that sends to five people, with room for three, sends all five, each once.
 - A mailer with `rescue_from StandardError` still reschedules and loses no email.
 - Stopping the store halfway through a run loses no email.
-- All of this holds for both stores, and with both Sidekiq and Solid Queue.
+- All of this holds for both stores. Waiting and rescheduling work with the real workers of every backend in R21.
 - With normal mail at the limit, high-priority mail can still use the reserve.
 - The tests pass on every supported Rails version.
 
@@ -295,5 +295,5 @@ Decided on 2026-12-17: the gem will be public.
 | Issue 2 | `throw` instead of an exception plus a record on the job |
 | Issue 7 | Block size follows the time frame |
 | Build plan | `on_limit` moves to step 1 |
-| R14, R20, R21, issue 12 | A database store next to Redis, and tests with Sidekiq and Solid Queue; `on_redis_error` becomes `on_store_error` |
+| R14, R20, R21, issue 12 | A database store next to Redis, and tests with real workers of six job backends; `on_redis_error` becomes `on_store_error` |
 | Dependencies | No Redis client dependency; the app passes one in |

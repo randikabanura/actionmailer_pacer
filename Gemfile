@@ -15,6 +15,12 @@ gem "minitest"
 gem "rake"
 gem "redis", ">= 5"
 gem "redis-client"
+# Job backends, for test/backends_test.rb
+gem "delayed_job", *("< 4.2" if rails_version == "7.1") # Newer ones need Rails 7.2.
+gem "delayed_job_active_record"
+gem "good_job"
+gem "resque", *("< 3" if rails_version == "7.1") # Newer ones need Rails 7.2.
+gem "resque-scheduler"
 gem "sidekiq"
 gem "solid_queue"
 

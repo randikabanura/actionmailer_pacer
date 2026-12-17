@@ -2,7 +2,7 @@
 
 Keeps Action Mailer under your email provider's sending limit. All processes of your app share one limit, and background jobs wait their turn instead of being refused by the provider.
 
-It works with any Action Mailer delivery method, and with Sidekiq, Solid Queue and other Active Job backends. The shared count lives in Redis or in your SQL database.
+It works with any Action Mailer delivery method, and with any Active Job backend that can schedule jobs. It is tested with Sidekiq, Solid Queue, GoodJob, Delayed Job, Resque (with resque-scheduler) and Rails' own `:async`. The shared count lives in Redis or in your SQL database.
 
 This gem is not an official part of Rails. It is at an early stage, and its interface can change until version 1.0.
 
@@ -180,7 +180,7 @@ end
 - **New emails can overtake.** Places in line are planned, not booked, so under constant overload an email can be put back more than once.
 - **After deleting queued emails**, their planned places remain for a while, so other postponed jobs can come back later than needed. This is at most one time frame of your longest counted limit. Emails that find room are not affected.
 - **Waiting holds a worker thread.** Give email its own queue and threads, so other jobs are not held up.
-- **Jobs outside Active Job:** native Sidekiq jobs are recognized. For other systems, wrap the work in `ActionMailerPacer.in_job { ... }`.
+- **Jobs outside Active Job:** native Sidekiq jobs are recognized. For others, such as native Resque jobs, wrap the work in `ActionMailerPacer.in_job { ... }`.
 - **Nothing is counted** when `perform_deliveries` is off or the delivery method is `:test`.
 - **Failed sends still count**, so the gem can be a little too strict but not too loose.
 - **Interceptors run after counting.** If one changes the recipients, the count can be wrong.
