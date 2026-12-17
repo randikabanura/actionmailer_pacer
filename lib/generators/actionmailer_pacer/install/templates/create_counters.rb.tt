@@ -1,0 +1,10 @@
+class CreateActionmailerPacerCounters < ActiveRecord::Migration<%= migration_version %>
+  def change
+    create_table :actionmailer_pacer_counters do |t|
+      t.string :limit_key, null: false, limit: 150
+      t.bigint :block, null: false, default: 0
+      t.bigint :value, null: false, default: 0
+      t.index [:limit_key, :block], unique: true
+    end
+  end
+end

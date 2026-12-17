@@ -1,0 +1,41 @@
+name: Release
+
+# Publishes the version in lib/actionmailer_pacer/version.rb to RubyGems and
+# tags it. See "Releasing" in CONTRIBUTING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      owner:
+        description: "First release only: the numeric ID of the RubyGems account that will own the gem"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      id-token: write # Trusted publishing, so no API key is stored.
+      contents: write # Pushing the tag.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "4.0"
+      - run: bundle install
+      - uses: rubygems/release-gem@2654a0fe0dc39725c07fe84d7fe863a084f2424e # v1.5.0
+        with:
+          owner: ${{ inputs.owner }}

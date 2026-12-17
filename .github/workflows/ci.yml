@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: Ruby ${{ matrix.ruby }}, Rails ${{ matrix.rails }}, Redis ${{ matrix.redis }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.2", "3.3", "3.4", "4.0"]
+        rails: ["7.1", "7.2", "8.0", "8.1"]
+        redis: ["8"]
+        include:
+          # The oldest supported Redis. Sidekiq needs a newer one, so its tests are skipped.
+          - { ruby: "3.2", rails: "7.1", redis: "5" }
+    env:
+      RAILS_VERSION: ${{ matrix.rails }}
+      TEST_REDIS_URL: redis://127.0.0.1:6380/15
+    services:
+      redis:
+        image: redis:${{ matrix.redis }}
+        ports: ["6380:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Some tests start and stop a Redis of their own.
+      - run: sudo apt-get update && sudo apt-get install --yes redis-server
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - run: bundle exec rake test
+
+  databases:
+    name: ${{ matrix.database }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: PostgreSQL
+            url: postgresql://postgres:postgres@127.0.0.1:5432/pacer
+          - database: MySQL
+            url: trilogy://root@127.0.0.1:3306/pacer
+    env:
+      TEST_DATABASE_URL: ${{ matrix.url }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pacer
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: pacer
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Some tests start and stop a Redis of their own.
+      - run: sudo apt-get update && sudo apt-get install --yes redis-server
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+      - run: bundle exec rake test

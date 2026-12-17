@@ -1,0 +1,197 @@
+# actionmailer_pacer
+
+Keeps Action Mailer under your email provider's sending limit. All processes of your app share one limit, and background jobs wait their turn instead of being refused by the provider.
+
+It works with any Action Mailer delivery method, and with Sidekiq, Solid Queue and other Active Job backends. The shared count lives in Redis or in your SQL database.
+
+This gem is not an official part of Rails. It is at an early stage, and its interface can change until version 1.0.
+
+## What it does
+
+- Any number of limits at once, such as 12 emails per second and 50,000 per day.
+- Short waits inside the job. For long waits, the job goes back in the queue.
+- Room that only urgent mail can use.
+- Events and numbers for monitoring.
+
+The design and its reasons are in [docs/spec.md](docs/spec.md).
+
+## Setup
+
+Requires Ruby 3.2 and Rails 7.1 or later.
+
+```ruby
+gem "actionmailer_pacer"
+```
+
+Then choose where to keep the count. This does not depend on which job backend you use.
+
+### Redis
+
+Redis 5 or later, with the `redis` or `redis-client` gem. (With Redis 5, `redis-client` needs `protocol: 2`.)
+
+```ruby
+# config/initializers/actionmailer_pacer.rb
+ActionMailerPacer.configure do |config|
+  config.redis = ConnectionPool.new(size: 10) { Redis.new(url: ENV["REDIS_URL"], timeout: 1) }
+end
+```
+
+Use a Redis that does not evict keys. Keep the timeout short, because each email waits for it while Redis is down.
+
+### Database
+
+PostgreSQL, MySQL or SQLite. Give the name of a database in `database.yml`, such as `:primary`, or `:queue` in an app with Solid Queue:
+
+```ruby
+# config/initializers/actionmailer_pacer.rb
+ActionMailerPacer.configure do |config|
+  config.database = :queue
+end
+```
+
+```bash
+bin/rails generate actionmailer_pacer:install --database=queue
+```
+
+```bash
+bin/rails db:migrate
+```
+
+Leave out `--database` for the primary database.
+
+The gem opens its own connections to this database, up to one per thread that sends email. With SQLite, use a separate database file rather than the app's main one. SQLite allows one writer at a time, so an email sent inside an open transaction on the same file could not be counted.
+
+## Use
+
+```ruby
+class ApplicationMailer < ActionMailer::Base
+  pace_deliveries :ses, limits: [
+    { count: 12, per: 1.second },
+    { count: 50_000, per: 1.day }
+  ]
+end
+```
+
+An email goes when every limit has room. Mailers that use the same name share the limits, so give them the same list.
+
+There are two kinds of limit:
+
+- **Spaced**, the default up to 1 minute: emails are spread evenly. 12 per second means one every 83 ms.
+- **Counted**, the default above 1 minute: emails go at any speed until the count is used up. This covers a rolling period, such as the last 24 hours, not a calendar day.
+
+Add `mode: :spaced` or `mode: :counted` to a limit to choose yourself. Counted limits are kept in 288 blocks, which is 5 minutes for a day, so room can come back up to one block late.
+
+**Set a per-second count about 15% below the real limit.** The gem controls when a send starts, but network delays vary, so emails can reach the provider closer together than they started. Keep your normal retries on as well.
+
+| Option | Meaning |
+|---|---|
+| `limits` | The list of limits, or a lambda that returns it. A lambda is called again for each email. |
+| `count_by` | `:recipient` (default) counts every to, cc and bcc address. `:message` counts emails. |
+| `if` | A method name or lambda. Emails are only paced when it is true. |
+| `max_wait` | Overrides the setting below. |
+| `on_limit` | Overrides the setting below. |
+
+### Urgent mail
+
+Keep part of a counted limit for mail that must go out, such as password resets:
+
+```ruby
+class ApplicationMailer < ActionMailer::Base
+  pace_deliveries :ses, limits: [
+    { count: 12, per: 1.second },
+    { count: 50_000, per: 1.day, reserve: 2_000 }
+  ]
+end
+
+class PasswordMailer < ApplicationMailer
+  pace_priority :high
+end
+```
+
+Normal mail stops at 48,000. Mail with high priority can use all 50,000.
+
+This does not move urgent mail to the front of the queue, because the gem only sees an email once its job starts. Send urgent mail through its own queue as well:
+
+```ruby
+class PasswordMailer < ApplicationMailer
+  pace_priority :high
+  self.deliver_later_queue_name = :urgent_mail
+end
+```
+
+## When there is no room
+
+1. **Short wait**, up to `max_wait`: the job waits, then sends.
+2. **Long wait:** a `deliver_later` job goes back in the queue for the time when there should be room. Each job gets its own time, so they do not all come back at once. This uses up none of the job's retry attempts.
+3. **The job cannot go back in the queue:** the gem follows `on_limit`, described below. This happens when running the job again would repeat something: your own job that calls `deliver_now`, or a mailer method that has already sent an email. It also happens when the queue cannot schedule jobs, as with the `:inline` adapter.
+
+A job that goes back in the queue runs its mailer method again later. If that method does more than build the email, such as updating a record, that happens again too.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `max_wait` | `5` | The longest time, in seconds, that a job waits. |
+| `on_limit` | `:auto` | What to do when the wait would be longer and the job cannot go back in the queue. See below. |
+| `on_store_error` | `:send` | When Redis or the database fails, send without pacing and report the error to `Rails.error`. `:raise` raises `ActionMailerPacer::StoreError` instead. |
+| `outside_jobs` | `:count` | Outside a background job, such as in a web request, count the email but do not wait. `:wait` waits there too. |
+
+`on_limit` can be:
+
+- `:auto`: send anyway if this job has already sent an email, otherwise raise `ActionMailerPacer::LimitReached`. If it always raised, your job backend would retry the job and send the earlier emails twice.
+- `:raise`: always raise. The error has `retry_in` and `retry_at`.
+- `:send`: always send anyway, and count the email.
+
+An email with more recipients than a counted limit allows can never fit. It raises `ActionMailerPacer::EmailTooLarge` wherever `LimitReached` would be raised.
+
+## Monitoring
+
+`ActionMailerPacer.usage(:ses)` returns one entry per limit:
+
+```ruby
+day = ActionMailerPacer.usage(:ses).last
+day.used                   # => 41250
+day.left                   # => 6750, for normal mail
+day.left_for_high_priority # => 8750
+```
+
+Each entry also has `mode`, `count`, `per` (in seconds) and `reserve`. For a spaced limit, `used` is the number of emails booked ahead. A mailer that uses the name must be loaded, which is always the case when your app loads all its code at start, as in production.
+
+The gem also publishes `ActiveSupport::Notifications` events:
+
+| Event | When | Extra payload |
+|---|---|---|
+| `wait.actionmailer_pacer` | A job waited for its turn | `wait` |
+| `reschedule.actionmailer_pacer` | A job went back in the queue | `wait`, `job_id` |
+| `limit_reached.actionmailer_pacer` | There was no room and the job could not go back in the queue | `wait` (`nil` if the email can never fit), `sent` |
+| `store_error.actionmailer_pacer` | Redis or the database failed | `error`, `sent` |
+
+Every payload has `limit`, `mailer` and `priority`. `wait` is in seconds, and `sent` says whether the email went out anyway.
+
+```ruby
+ActiveSupport::Notifications.subscribe("reschedule.actionmailer_pacer") do |event|
+  StatsD.increment("mail.rescheduled", tags: ["limit:#{event.payload[:limit]}"])
+end
+```
+
+## Good to know
+
+- **A custom `delivery_job`** goes back in the queue as a whole. If it does more than deliver, that work is repeated.
+- **New emails can overtake.** Places in line are planned, not booked, so under constant overload an email can be put back more than once.
+- **After deleting queued emails**, their planned places remain for a while, so other postponed jobs can come back later than needed. This is at most one time frame of your longest counted limit. Emails that find room are not affected.
+- **Waiting holds a worker thread.** Give email its own queue and threads, so other jobs are not held up.
+- **Jobs outside Active Job:** native Sidekiq jobs are recognized. For other systems, wrap the work in `ActionMailerPacer.in_job { ... }`.
+- **Nothing is counted** when `perform_deliveries` is off or the delivery method is `:test`.
+- **Failed sends still count**, so the gem can be a little too strict but not too loose.
+- **Interceptors run after counting.** If one changes the recipients, the count can be wrong.
+- **Changing a limit:** a new `count` keeps what was already counted. A new `per` starts again from zero.
+- **Other apps** on the same provider account use the same limit. Share one store between them, or split the limit.
+- **Privacy:** the gem stores counts only. It never puts email addresses or subjects in the store, its events, its errors or its log lines.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
