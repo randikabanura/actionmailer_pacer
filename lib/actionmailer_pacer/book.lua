@@ -8,6 +8,7 @@
 --       send later: the line
 -- ARGV  cost, longest wait (-1 to book whatever the wait and send at once),
 --       1 to join the line when refused or else 0,
+--       longest place that joins the line (-1 for any),
 --       then for each limit: mode, count, period, block length
 --
 -- Returns {1, wait, -1} when booked, {0, wait, place} when the wait is too long.
@@ -16,6 +17,7 @@
 local cost = tonumber(ARGV[1])
 local max_wait = tonumber(ARGV[2])
 local join_line = ARGV[3] == '1'
+local longest_place = tonumber(ARGV[4])
 
 local time = redis.call('TIME')
 local now = time[1] * 1000000 + time[2]
@@ -84,7 +86,7 @@ local limits = {}
 local send_at = now
 
 for i = 1, #KEYS / 2 do
-  local at = 3 + (i - 1) * 4
+  local at = 4 + (i - 1) * 4
   local limit = {
     key = KEYS[i],
     line_key = KEYS[#KEYS / 2 + i],
@@ -138,6 +140,9 @@ if max_wait >= 0 and wait > max_wait then
   furthest = math.max(furthest or place, send_at)
   if place > furthest then
     return {0, wait, furthest - now}
+  end
+  if longest_place >= 0 and place - now > longest_place then
+    return {0, wait, place - now}
   end
 
   for _, limit in ipairs(limits) do

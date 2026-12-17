@@ -91,6 +91,7 @@ module TestStores
       ActiveRecord::Base.connection.execute("DELETE FROM actionmailer_pacer_counters") if @database_ready
     end
 
+    def postgresql? = database_url.start_with?("postgres")
     def sqlite? = database_url.start_with?("sqlite3")
     def sqlite_options = sqlite? ? { "timeout" => 5000 } : {}
 

@@ -22,6 +22,7 @@ require_relative "actionmailer_pacer/railtie" if defined?(Rails::Railtie)
 module ActionMailerPacer
   @config = Configuration.new
   @pacings = {}
+  @declared_limits = {}
 
   class << self
     attr_reader :config
@@ -49,8 +50,14 @@ module ActionMailerPacer
       end
     end
 
-    def register(pacing) # :nodoc:
+    def register(pacing, mailer) # :nodoc:
+      check_shared_limits(pacing, mailer.name || "an anonymous mailer")
       @pacings[pacing.name] = pacing
+    end
+
+    # Called before Rails reloads the app's code, which may have other limits now.
+    def forget_declared_limits # :nodoc:
+      @declared_limits.clear
     end
 
     def instrument(event, payload, &block) # :nodoc:
@@ -59,6 +66,23 @@ module ActionMailerPacer
 
     def reset! # :nodoc:
       @config = Configuration.new
+      forget_declared_limits
+    end
+
+    private
+
+    # With different limits under one name, each mailer would keep to its own
+    # numbers while adding to the count of the other.
+    def check_shared_limits(pacing, mailer)
+      return unless pacing.fixed_limits
+
+      limits = pacing.fixed_limits.sort_by(&:key)
+      other, other_limits = @declared_limits[pacing.name] ||= [mailer, limits]
+      return if limits == other_limits
+
+      raise ConfigurationError, "#{mailer} and #{other} both use pace_deliveries #{pacing.name.inspect}, but with " \
+                                "different limits. Mailers with the same name share its limits, so give them the " \
+                                "same list, or use another name"
     end
   end
 end

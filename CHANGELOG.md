@@ -1,6 +1,15 @@
 # Changelog
 
-All notable changes to this gem are listed here. It follows [semantic versioning](https://semver.org). Before 1.0, a minor version can change the interface.
+All notable changes to this gem are listed here. It follows [semantic versioning](https://semver.org).
+
+## 1.0.0 (not released yet)
+
+- Add `pace_expiry`, which drops an email that cannot go out in time, such as a login code, and publishes the `expired` event.
+- **Can break your app:** raise an error when two mailers use the same name with different limits. Before, each kept to its own numbers while adding to the count of the other.
+- **Can break your app:** raise an error when one mailer calls `pace_deliveries` twice. Before, only the last call counted.
+- Wait at most about 5 seconds for a process that hangs while it has the database lock. With PostgreSQL, one such process could hold up all email.
+- Count correctly in a PostgreSQL database whose default isolation level is higher than `READ COMMITTED`.
+- Test with Redis Cluster, MariaDB and the `mysql2` gem.
 
 ## 0.1.0 (2026-12-17)
 

@@ -52,8 +52,8 @@ module ActionMailerPacer
       @outside_jobs = Settings.one_of(:outside_jobs, value, %i[count wait])
     end
 
-    # Keeps the counts in Redis. Takes a +Redis+ or +RedisClient+, or a
-    # connection pool of either.
+    # Keeps the counts in Redis. Takes a +Redis+ or +RedisClient+, also one for
+    # Redis Cluster, or a connection pool of either.
     def redis=(client)
       raise ConfigurationError, "redis must be a Redis client, not nil" if client.nil?
 

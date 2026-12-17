@@ -15,14 +15,14 @@ module Servers
   end
 
   class Redis
-    attr_reader :url
+    attr_reader :url, :port
 
-    def initialize
-      port = Servers.free_port
+    def initialize(*options, port: Servers.free_port)
+      @port = port
       @dir = Dir.mktmpdir
       @url = "redis://127.0.0.1:#{port}/0"
       @owner = Process.pid
-      @pid = spawn("redis-server", "--port", port.to_s, "--bind", "127.0.0.1", "--save", "", "--dir", @dir,
+      @pid = spawn("redis-server", "--port", port.to_s, "--bind", "127.0.0.1", "--save", "", "--dir", @dir, *options,
                    out: File::NULL, err: File::NULL)
       wait_until_up(port)
     end
@@ -45,6 +45,52 @@ module Servers
         sleep 0.05
       end
       raise "redis-server did not start"
+    end
+  end
+
+  # Three servers that each hold a third of the keys.
+  class RedisCluster
+    SLOTS = 16_384
+
+    def self.version = Gem::Version.new(`redis-server --version`[/v=(\S+)/, 1])
+    def self.supported? = version >= Gem::Version.new("7")
+
+    def initialize
+      # A server also listens on its port plus 10000, which must be a valid port.
+      @servers = Array.new(3) do
+        port = Servers.free_port
+        port = Servers.free_port until port < 55_000
+        Redis.new("--cluster-enabled", "yes", *open_bus, port: port)
+      end
+      join
+    end
+
+    def urls = @servers.map { |server| server.url.delete_suffix("/0") }
+    def stop = @servers.each(&:stop)
+
+    private
+
+    # Newer versions of Redis refuse to start with a cluster port that has no
+    # password. These servers can only be reached from this machine.
+    def open_bus
+      self.class.version >= Gem::Version.new("8.12") ? ["--cluster-bus-port-protected-mode", "no"] : []
+    end
+
+    def join
+      clients = @servers.map { |server| RedisClient.new(url: server.url, protocol: 2) }
+      clients.each_with_index do |client, i|
+        client.call("CLUSTER", "ADDSLOTSRANGE", i * SLOTS / 3, ((i + 1) * SLOTS / 3) - 1)
+        client.call("CLUSTER", "SET-CONFIG-EPOCH", i + 1)
+      end
+      @servers.drop(1).each { |server| clients.first.call("CLUSTER", "MEET", "127.0.0.1", server.port) }
+      200.times do
+        return if clients.all? { |client| client.call("CLUSTER", "INFO").include?("cluster_state:ok") }
+
+        sleep 0.05
+      end
+      raise "the Redis cluster did not start"
+    ensure
+      clients&.each(&:close)
     end
   end
 end

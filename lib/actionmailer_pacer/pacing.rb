@@ -18,6 +18,9 @@ module ActionMailerPacer
     # A lambda is called again for each email, so its numbers can change.
     def limits = @limits.respond_to?(:call) ? read_limits : @fixed_limits
 
+    # Nil when the limits come from a lambda.
+    def fixed_limits = (@fixed_limits unless @limits.respond_to?(:call))
+
     def max_wait = @max_wait || ActionMailerPacer.config.max_wait
     def on_limit = @on_limit || ActionMailerPacer.config.on_limit
 

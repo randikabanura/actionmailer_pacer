@@ -4,7 +4,7 @@ require "test_helper"
 
 class FailureMailer < ActionMailer::Base
   default from: "from@example.com"
-  pace_deliveries :ses, limits: [{ count: 50, per: 1.second }]
+  pace_deliveries :failures, limits: [{ count: 50, per: 1.second }]
   def hello(to) = mail(to: to, subject: "Secret subject", body: "Hello")
 end
 

@@ -15,6 +15,8 @@ gem "minitest"
 gem "rake"
 gem "redis", ">= 5"
 gem "redis-client"
+gem "redis-clustering"
+
 # Job backends, for test/backends_test.rb
 gem "delayed_job", *("< 4.2" if rails_version == "7.1") # Newer ones need Rails 7.2.
 gem "delayed_job_active_record"
@@ -24,6 +26,7 @@ gem "resque-scheduler"
 gem "sidekiq"
 gem "solid_queue"
 
+gem "mysql2" if ENV["TEST_DATABASE_URL"]&.start_with?("mysql2") # Needs MySQL's C library.
 gem "pg"
 gem "sqlite3"
 gem "trilogy"

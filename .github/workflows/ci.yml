@@ -47,17 +47,23 @@ jobs:
       - run: bundle exec rake test
 
   databases:
-    name: ${{ matrix.database }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - database: PostgreSQL
+          - name: PostgreSQL
             url: postgresql://postgres:postgres@127.0.0.1:5432/pacer
-          - database: MySQL
+          - name: MySQL, trilogy
             url: trilogy://root@127.0.0.1:3306/pacer
+          - name: MySQL, mysql2
+            url: mysql2://root@127.0.0.1:3306/pacer
+          - name: MariaDB, trilogy
+            url: trilogy://root@127.0.0.1:3307/pacer
+          - name: MariaDB, mysql2
+            url: mysql2://root@127.0.0.1:3307/pacer
     env:
       TEST_DATABASE_URL: ${{ matrix.url }}
     services:
@@ -81,12 +87,22 @@ jobs:
           --health-cmd "mysqladmin ping -h 127.0.0.1"
           --health-interval 5s
           --health-retries 20
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+          MARIADB_DATABASE: pacer
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       # Some tests start and stop a Redis of their own.
-      - run: sudo apt-get update && sudo apt-get install --yes redis-server
+      - run: sudo apt-get update && sudo apt-get install --yes redis-server default-libmysqlclient-dev
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "4.0"

@@ -22,10 +22,11 @@ module ActionMailerPacer
 
     def check!(_environment) = nil
 
-    # A refused email joins the +line+, +:normal+ or +:high+, if there is one.
-    def book(name, limits, cost:, max_wait:, line: nil)
+    # A refused email joins the +line+, +:normal+ or +:high+, if there is one. Not
+    # when its place would be later than +longest_place+.
+    def book(name, limits, cost:, max_wait:, line: nil, longest_place: nil)
       keys = keys(name, limits) + keys(name, limits, prefix: "line:#{line || :normal}:")
-      arguments = [cost, max_wait ? (max_wait * 1_000_000).round : -1, line ? 1 : 0]
+      arguments = [cost, microseconds(max_wait), line ? 1 : 0, microseconds(longest_place)]
       booked, wait, place = run(BOOK, keys, arguments + limit_arguments(limits))
 
       Booking.from_us(booked: booked == 1, wait: wait, place: (place unless place.negative?))
@@ -40,6 +41,8 @@ module ActionMailerPacer
     def keys(name, limits, prefix: "")
       limits.map { |limit| "actionmailer_pacer:{#{name}}:#{prefix}#{limit.key}" }
     end
+
+    def microseconds(seconds) = seconds ? (seconds * 1_000_000).round : -1
 
     def limit_arguments(limits)
       limits.flat_map { |limit| [limit.mode.to_s, limit.count, limit.period_us, limit.block_us] }

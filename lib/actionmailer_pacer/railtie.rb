@@ -14,6 +14,10 @@ module ActionMailerPacer
       end
     end
 
+    initializer "actionmailer_pacer.reloading" do |app|
+      app.reloader.before_class_unload { ActionMailerPacer.forget_declared_limits }
+    end
+
     config.after_initialize { ActionMailerPacer.config.check_store!(Rails.env) }
   end
 end

@@ -16,12 +16,12 @@ bundle install
 bundle exec rake test
 ```
 
-The tests start their own Redis on a free port and use a temporary SQLite file, so they do not touch your servers. They also start real workers of each supported job backend. The GoodJob tests need PostgreSQL, so they only run when `TEST_DATABASE_URL` points to one. The whole run takes a few minutes.
+The tests start their own Redis on a free port and use a temporary SQLite file, so they do not touch your servers. They also start real workers of each supported job backend. The GoodJob tests need PostgreSQL, so they only run when `TEST_DATABASE_URL` points to one. The Redis Cluster tests need `redis-server` 7 or later. The whole run takes a few minutes.
 
 | Variable | Use |
 |---|---|
 | `RAILS_VERSION` | Test against one Rails version, such as `7.1`. Delete `Gemfile.lock` and run `bundle install` with the same value first. |
-| `TEST_DATABASE_URL` | Use PostgreSQL (`postgresql://...`) or MySQL (`trilogy://...`). The tests drop and create the table `actionmailer_pacer_counters` there, and on PostgreSQL also the schema `pacer_test_app`. |
+| `TEST_DATABASE_URL` | Use PostgreSQL (`postgresql://...`) or MySQL or MariaDB (`trilogy://...`, or `mysql2://...` after another `bundle install` with the same value). The tests drop and create the table `actionmailer_pacer_counters` there, and on PostgreSQL also the schema `pacer_test_app`. |
 | `TEST_REDIS_URL` | Use another Redis. The tests delete the keys that start with `actionmailer_pacer:` there. |
 
 ## Guidelines
