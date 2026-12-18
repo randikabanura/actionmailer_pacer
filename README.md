@@ -1,5 +1,8 @@
 # actionmailer_pacer
 
+[![Gem Version](https://badge.fury.io/rb/actionmailer_pacer.svg)](https://badge.fury.io/rb/actionmailer_pacer)
+[![CI](https://github.com/randikabanura/actionmailer_pacer/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/randikabanura/actionmailer_pacer/actions/workflows/ci.yml?query=branch%3Amaster)
+
 Keeps Action Mailer under your email provider's sending limit. All processes of your app share one limit, and background jobs wait their turn instead of being refused by the provider.
 
 It works with any Action Mailer delivery method, and with any Active Job backend that can schedule jobs. It is tested with Sidekiq, Solid Queue, GoodJob, Delayed Job, Resque (with resque-scheduler) and Rails' own `:async`. The shared count lives in Redis or in your SQL database.
