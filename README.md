@@ -1,6 +1,7 @@
 # actionmailer_pacer
 
 [![Gem Version](https://badge.fury.io/rb/actionmailer_pacer.svg)](https://badge.fury.io/rb/actionmailer_pacer)
+[![CI](https://github.com/randikabanura/actionmailer_pacer/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/randikabanura/actionmailer_pacer/actions/workflows/ci.yml?query=branch%3Amaster)
 
 Keeps Action Mailer under your email provider's sending limit. All processes of your app share one limit, and background jobs wait their turn instead of being refused by the provider.
 
