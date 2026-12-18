@@ -68,14 +68,20 @@ class StoreAgreementTest < PacerTest
     simulate(1500) { [0, 5, nil].sample(random: @random) }
   end
 
+  # Kept out of the first test, where pauses could keep the traffic too far below
+  # the limits to test them.
+  def test_both_stores_agree_with_pauses
+    simulate(1500, pauses: true) { [0, 1, 5, 30, nil].sample(random: @random) }
+  end
+
   private
 
-  def simulate(steps)
+  def simulate(steps, pauses: false)
     now = 1_800_000_000_000_000
     sent = []
     steps.times do
       now += step_length
-      pause(now, @random.rand(20.0)) if @random.rand < 0.02
+      pause(now, @random.rand(20.0)) if pauses && @random.rand < 0.05
       cost = @random.rand(1..4)
       max_wait = yield
       redis, database = book(now, cost, max_wait, longest_place: [nil, @random.rand(60.0), 10_000].sample(random: @random))
